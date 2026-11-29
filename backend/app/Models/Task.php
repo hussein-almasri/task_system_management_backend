@@ -9,7 +9,19 @@ class Task extends Model
     protected $fillable = [
         'title',
         'description',
+        'status',
+        'priority',
+        'due_date',
+        'created_by',
+        'department_id',
     ];
+
+    protected function casts(): array
+    {
+        return [
+            'due_date' => 'datetime',
+        ];
+    }
 
     public function taskAssignments()
     {

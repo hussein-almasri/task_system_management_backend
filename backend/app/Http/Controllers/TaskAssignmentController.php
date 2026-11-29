@@ -119,12 +119,11 @@ class TaskAssignmentController extends Controller
     }
 
     private function assignedEmployees(Task $task): Collection
-    {
-        return $task->taskAssignments()
-            ->whereHas('user.role', fn ($query) => $query->where('name', 'employee'))
-            ->whereHas('user.role', fn ($query) => $query->where('name', 'employee'))
-            ->with('user:id,name,email')
-            ->orderBy('id')
-            ->get();
-    }
+        {
+            return $task->taskAssignments()
+                ->whereHas('user.role', fn ($query) => $query->where('name', 'employee'))
+                ->with('user:id,name,email')
+                ->orderBy('id')
+                ->get();
+        }
 }
