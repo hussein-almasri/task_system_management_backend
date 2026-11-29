@@ -81,7 +81,7 @@ class TaskController extends Controller
         }
 
         if ($user->role->name === 'admin' && array_key_exists('department_id', $validated)) {
-            $task->department_id = $validated['department_id'];
+            $task->department_id = (int) $validated['department_id'];
         }
 
         $task->save();
