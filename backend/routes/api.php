@@ -5,6 +5,7 @@ use App\Http\Controllers\AuthController;
 use App\Http\Controllers\DepartmentController;
 use App\Http\Controllers\RoleController;
 use App\Http\Controllers\TaskAssignmentController;
+use App\Http\Controllers\TaskAttachmentController;
 use App\Http\Controllers\TaskCommentController;
 use App\Http\Controllers\TaskController;
 use App\Http\Controllers\NotificationController;
@@ -50,6 +51,11 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('/notifications', [NotificationController::class, 'index']);
         Route::patch('/notifications/read-all', [NotificationController::class, 'markAllAsRead']);
         Route::patch('/notifications/{notification}/read', [NotificationController::class, 'markAsRead'])->whereNumber('notification');
+        Route::get('/tasks/{task}/attachments', [TaskAttachmentController::class, 'index'])->whereNumber('task');
+        Route::post('/tasks/{task}/attachments', [TaskAttachmentController::class, 'store'])->whereNumber('task');
+        Route::get('/tasks/{task}/attachments/{attachment}/download', [TaskAttachmentController::class, 'download'])
+            ->whereNumber('task')
+            ->whereNumber('attachment');
     });
 
     Route::middleware('role:admin,department_manager')->group(function () {
