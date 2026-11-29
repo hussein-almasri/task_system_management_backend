@@ -6,7 +6,15 @@ use Illuminate\Database\Eloquent\Model;
 
 class TaskComment extends Model
 {
-   public function task()
+    protected $table = 'task_comments';
+
+    protected $fillable = [
+        'task_id',
+        'user_id',
+        'comment',
+    ];
+
+    public function task()
     {
         return $this->belongsTo(Task::class);
     }

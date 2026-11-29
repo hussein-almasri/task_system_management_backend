@@ -5,6 +5,7 @@ use App\Http\Controllers\AuthController;
 use App\Http\Controllers\DepartmentController;
 use App\Http\Controllers\RoleController;
 use App\Http\Controllers\TaskAssignmentController;
+use App\Http\Controllers\TaskCommentController;
 use App\Http\Controllers\TaskController;
 use App\Http\Controllers\UserController;
 use Illuminate\Http\Request;
@@ -43,6 +44,8 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('/tasks/{task}', [TaskController::class, 'show'])->whereNumber('task');
         Route::get('/tasks/{task}/assignments', [TaskAssignmentController::class, 'index'])->whereNumber('task');
         Route::patch('/tasks/{task}/status', [TaskController::class, 'updateStatus'])->whereNumber('task');
+        Route::get('/tasks/{task}/comments', [TaskCommentController::class, 'index'])->whereNumber('task');
+        Route::post('/tasks/{task}/comments', [TaskCommentController::class, 'store'])->whereNumber('task');
     });
 
     Route::middleware('role:admin,department_manager')->group(function () {

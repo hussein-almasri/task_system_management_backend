@@ -97,7 +97,19 @@ class TaskManagementTest extends TestCase
             $table->foreign('user_id')->references('id')->on('users')->nullOnDelete()->restrictOnUpdate();
         });
 
-        foreach (['notifications', 'task_comments', 'task_attachments'] as $tableName) {
+        $schema->create('task_comments', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->unsignedInteger('task_id');
+            $table->unsignedInteger('user_id');
+            $table->text('comment');
+            $table->timestamps();
+            $table->index('task_id');
+            $table->index('user_id');
+            $table->foreign('task_id')->references('id')->on('tasks')->restrictOnDelete()->restrictOnUpdate();
+            $table->foreign('user_id')->references('id')->on('users')->restrictOnDelete()->restrictOnUpdate();
+        });
+
+        foreach (['notifications', 'task_attachments'] as $tableName) {
             $schema->create($tableName, function (Blueprint $table): void {
                 $table->increments('id');
                 $table->unsignedInteger('task_id');
@@ -191,6 +203,11 @@ class TaskManagementTest extends TestCase
                 $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
                 $values['user_id'] = $employee->id;
                 $values['is_responsible'] = false;
+            }
+            if ($table === 'task_comments') {
+                $employee = $this->createUser('employee', $department, 'Commenter', 'commenter@example.test');
+                $values['user_id'] = $employee->id;
+                $values['comment'] = 'Referenced comment';
             }
             if ($table === 'task_history') {
                 $values['action'] = 'test_record';
@@ -743,6 +760,75 @@ class TaskManagementTest extends TestCase
         );
     }
 
+    public function test_authorized_users_can_list_and_post_task_comments(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $manager = $this->createUser('department_manager', $department, 'Manager', 'manager@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $task = $this->createTask($admin, $department, 'Commented task');
+        $this->assignTask($task, $employee);
+
+        Sanctum::actingAs($admin->load('role'));
+        $this->getJson('/api/tasks/'.$task->id.'/comments')->assertOk()->assertJsonCount(0, 'data');
+        $this->postJson('/api/tasks/'.$task->id.'/comments', ['comment' => 'Admin comment'])
+            ->assertCreated()
+            ->assertJsonPath('data.comment', 'Admin comment')
+            ->assertJsonPath('data.task_id', $task->id)
+            ->assertJsonPath('data.user_id', $admin->id);
+
+        Sanctum::actingAs($manager->load('role'));
+        $this->getJson('/api/tasks/'.$task->id.'/comments')->assertOk();
+        $this->postJson('/api/tasks/'.$task->id.'/comments', ['comment' => 'Manager comment'])
+            ->assertCreated()
+            ->assertJsonPath('data.comment', 'Manager comment');
+
+        Sanctum::actingAs($employee->load('role'));
+        $this->getJson('/api/tasks/'.$task->id.'/comments')->assertOk()->assertJsonCount(2, 'data');
+        $this->postJson('/api/tasks/'.$task->id.'/comments', ['comment' => 'Employee comment'])
+            ->assertCreated()
+            ->assertJsonPath('data.comment', 'Employee comment')
+            ->assertJsonPath('data.user.id', $employee->id);
+    }
+
+    public function test_unauthorized_users_cannot_list_or_post_task_comments(): void
+    {
+        $ownDepartment = $this->createDepartment('Engineering');
+        $otherDepartment = $this->createDepartment('Finance');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $unassignedEmployee = $this->createUser('employee', $ownDepartment, 'Unassigned Employee', 'unassigned@example.test');
+        $otherEmployee = $this->createUser('employee', $otherDepartment, 'Other Employee', 'other@example.test');
+        $otherManager = $this->createUser('department_manager', $otherDepartment, 'Other Manager', 'other-manager@example.test');
+        $task = $this->createTask($admin, $ownDepartment, 'Restricted comments');
+
+        foreach ([$unassignedEmployee, $otherEmployee, $otherManager] as $user) {
+            Sanctum::actingAs($user->load('role'));
+            $this->getJson('/api/tasks/'.$task->id.'/comments')->assertNotFound();
+            $this->postJson('/api/tasks/'.$task->id.'/comments', ['comment' => 'Not allowed'])
+                ->assertNotFound();
+        }
+    }
+
+    public function test_task_comment_validation_rejects_empty_or_missing_comment(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $task = $this->createTask($admin, $department, 'Comment validation');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->postJson('/api/tasks/'.$task->id.'/comments', [])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('comment');
+
+        $this->postJson('/api/tasks/'.$task->id.'/comments', ['comment' => ''])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('comment');
+
+        $this->postJson('/api/tasks/'.$task->id.'/comments', ['comment' => str_repeat('x', 2001)])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('comment');
+    }
+
     public function test_unauthenticated_users_receive_401_for_task_endpoints(): void
     {
         $department = $this->createDepartment('Engineering');
@@ -755,6 +841,8 @@ class TaskManagementTest extends TestCase
         $this->putJson('/api/tasks/'.$task->id, [])->assertUnauthorized();
         $this->deleteJson('/api/tasks/'.$task->id)->assertUnauthorized();
         $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'in_progress'])->assertUnauthorized();
+        $this->getJson('/api/tasks/'.$task->id.'/comments')->assertUnauthorized();
+        $this->postJson('/api/tasks/'.$task->id.'/comments', ['comment' => 'Unauthenticated'])->assertUnauthorized();
     }
 
     public function test_inactive_users_are_blocked_from_task_endpoints(): void
@@ -771,6 +859,13 @@ class TaskManagementTest extends TestCase
             ->assertJsonPath('message', 'Your account is inactive.');
 
         $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'in_progress'])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Your account is inactive.');
+
+        $this->getJson('/api/tasks/'.$task->id.'/comments')
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Your account is inactive.');
+        $this->postJson('/api/tasks/'.$task->id.'/comments', ['comment' => 'Inactive'])
             ->assertForbidden()
             ->assertJsonPath('message', 'Your account is inactive.');
     }
