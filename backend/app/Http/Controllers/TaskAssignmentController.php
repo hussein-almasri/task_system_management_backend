@@ -8,6 +8,7 @@ use App\Models\Task;
 use App\Models\User;
 use App\Services\TaskAccess;
 use App\Services\TaskHistoryLogger;
+use App\Services\NotificationService;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -19,6 +20,7 @@ class TaskAssignmentController extends Controller
     public function __construct(
         private readonly TaskAccess $taskAccess,
         private readonly TaskHistoryLogger $historyLogger,
+        private readonly NotificationService $notificationService,
     ) {}
 
     public function index(Request $request, Task $task): AnonymousResourceCollection
@@ -130,6 +132,15 @@ class TaskAssignmentController extends Controller
                         'name' => $assignedUser?->name,
                         'email' => $assignedUser?->email,
                     ],
+                );
+
+                $this->notificationService->notifyRecipients(
+                    $task,
+                    $actor->id,
+                    [$userId],
+                    'task_assigned',
+                    'Task assigned',
+                    'You have been assigned to '.$task->title.'.',
                 );
             }
 

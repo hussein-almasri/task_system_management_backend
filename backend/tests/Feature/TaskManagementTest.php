@@ -109,7 +109,22 @@ class TaskManagementTest extends TestCase
             $table->foreign('user_id')->references('id')->on('users')->restrictOnDelete()->restrictOnUpdate();
         });
 
-        foreach (['notifications', 'task_attachments'] as $tableName) {
+        $schema->create('notifications', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->unsignedInteger('user_id');
+            $table->unsignedInteger('task_id');
+            $table->string('type');
+            $table->string('title');
+            $table->text('message');
+            $table->boolean('is_read')->default(false);
+            $table->timestamp('created_at')->nullable();
+            $table->index('user_id');
+            $table->index('task_id');
+            $table->foreign('user_id')->references('id')->on('users')->restrictOnDelete()->restrictOnUpdate();
+            $table->foreign('task_id')->references('id')->on('tasks')->restrictOnDelete()->restrictOnUpdate();
+        });
+
+        foreach (['task_attachments'] as $tableName) {
             $schema->create($tableName, function (Blueprint $table): void {
                 $table->increments('id');
                 $table->unsignedInteger('task_id');
@@ -208,6 +223,13 @@ class TaskManagementTest extends TestCase
                 $employee = $this->createUser('employee', $department, 'Commenter', 'commenter@example.test');
                 $values['user_id'] = $employee->id;
                 $values['comment'] = 'Referenced comment';
+            }
+            if ($table === 'notifications') {
+                $employee = $this->createUser('employee', $department, 'Notification User', 'notification@example.test');
+                $values['user_id'] = $employee->id;
+                $values['type'] = 'task_assigned';
+                $values['title'] = 'Referenced notification';
+                $values['message'] = 'Referenced notification';
             }
             if ($table === 'task_history') {
                 $values['action'] = 'test_record';
@@ -829,6 +851,123 @@ class TaskManagementTest extends TestCase
             ->assertJsonValidationErrors('comment');
     }
 
+    public function test_notifications_are_created_for_assignment_status_and_comments_without_actor_notifications(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $task = $this->createTask($admin, $department, 'Notification task');
+
+        Sanctum::actingAs($admin->load('role'));
+        $this->postJson('/api/tasks/'.$task->id.'/assignments', [
+            'user_ids' => [$employee->id],
+            'responsible_user_id' => $employee->id,
+        ])->assertOk();
+
+        $this->assertDatabaseHas('notifications', [
+            'task_id' => $task->id,
+            'user_id' => $employee->id,
+            'type' => 'task_assigned',
+        ]);
+        $this->assertDatabaseMissing('notifications', [
+            'task_id' => $task->id,
+            'user_id' => $admin->id,
+            'type' => 'task_assigned',
+        ]);
+
+        $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'in_progress'])
+            ->assertOk();
+        $this->assertDatabaseHas('notifications', [
+            'task_id' => $task->id,
+            'user_id' => $employee->id,
+            'type' => 'task_status_changed',
+        ]);
+
+        Sanctum::actingAs($employee->load('role'));
+        $this->postJson('/api/tasks/'.$task->id.'/comments', ['comment' => 'Notify the creator'])
+            ->assertCreated();
+
+        $this->assertDatabaseHas('notifications', [
+            'task_id' => $task->id,
+            'user_id' => $admin->id,
+            'type' => 'task_comment_added',
+        ]);
+        $this->assertDatabaseMissing('notifications', [
+            'task_id' => $task->id,
+            'user_id' => $employee->id,
+            'type' => 'task_comment_added',
+        ]);
+    }
+
+    public function test_users_list_and_mark_their_notifications_and_cannot_access_other_users_notifications(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $creator = $this->createUser('admin', null, 'Admin', 'notification-admin@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'notification-employee@example.test');
+        $otherEmployee = $this->createUser('employee', $department, 'Other Employee', 'notification-other@example.test');
+        $task = $this->createTask($creator, $department, 'Notification read task');
+
+        $ownNotificationId = DB::table('notifications')->insertGetId([
+            'user_id' => $employee->id,
+            'task_id' => $task->id,
+            'type' => 'task_assigned',
+            'title' => 'Own notification',
+            'message' => 'Own message',
+            'is_read' => false,
+            'created_at' => now(),
+        ]);
+        $otherNotificationId = DB::table('notifications')->insertGetId([
+            'user_id' => $otherEmployee->id,
+            'task_id' => $task->id,
+            'type' => 'task_assigned',
+            'title' => 'Other notification',
+            'message' => 'Other message',
+            'is_read' => false,
+            'created_at' => now(),
+        ]);
+
+        Sanctum::actingAs($employee->load('role'));
+        $this->getJson('/api/notifications')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $ownNotificationId)
+            ->assertJsonPath('meta.unread_count', 1);
+
+        $this->getJson('/api/notifications?unread_only=1')
+            ->assertOk()
+            ->assertJsonCount(1, 'data');
+
+        $this->patchJson('/api/notifications/'.$ownNotificationId.'/read')
+            ->assertOk()
+            ->assertJsonPath('data.is_read', true);
+
+        $this->patchJson('/api/notifications/read-all')
+            ->assertOk()
+            ->assertJsonPath('updated_count', 0);
+
+        Sanctum::actingAs($otherEmployee->load('role'));
+        $this->patchJson('/api/notifications/'.$ownNotificationId.'/read')
+            ->assertNotFound();
+
+        $this->getJson('/api/notifications')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $otherNotificationId);
+
+        $this->patchJson('/api/notifications/read-all')
+            ->assertOk()
+            ->assertJsonPath('updated_count', 1);
+
+        $this->assertDatabaseHas('notifications', [
+            'id' => $ownNotificationId,
+            'is_read' => true,
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'id' => $otherNotificationId,
+            'is_read' => true,
+        ]);
+    }
+
     public function test_unauthenticated_users_receive_401_for_task_endpoints(): void
     {
         $department = $this->createDepartment('Engineering');
@@ -843,6 +982,8 @@ class TaskManagementTest extends TestCase
         $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'in_progress'])->assertUnauthorized();
         $this->getJson('/api/tasks/'.$task->id.'/comments')->assertUnauthorized();
         $this->postJson('/api/tasks/'.$task->id.'/comments', ['comment' => 'Unauthenticated'])->assertUnauthorized();
+        $this->getJson('/api/notifications')->assertUnauthorized();
+        $this->patchJson('/api/notifications/read-all')->assertUnauthorized();
     }
 
     public function test_inactive_users_are_blocked_from_task_endpoints(): void
@@ -866,6 +1007,10 @@ class TaskManagementTest extends TestCase
             ->assertForbidden()
             ->assertJsonPath('message', 'Your account is inactive.');
         $this->postJson('/api/tasks/'.$task->id.'/comments', ['comment' => 'Inactive'])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Your account is inactive.');
+
+        $this->getJson('/api/notifications')
             ->assertForbidden()
             ->assertJsonPath('message', 'Your account is inactive.');
     }

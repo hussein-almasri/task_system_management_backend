@@ -9,6 +9,7 @@ use App\Http\Resources\TaskResource;
 use App\Models\Task;
 use App\Services\TaskAccess;
 use App\Services\TaskHistoryLogger;
+use App\Services\NotificationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -20,6 +21,7 @@ class TaskController extends Controller
     public function __construct(
         private readonly TaskAccess $taskAccess,
         private readonly TaskHistoryLogger $historyLogger,
+        private readonly NotificationService $notificationService,
     ) {}
 
     public function index(Request $request): AnonymousResourceCollection
@@ -149,6 +151,17 @@ class TaskController extends Controller
             $task->status = $newStatus;
             $task->save();
             $this->historyLogger->record($task, $request->user()->id, 'status_changed', $oldStatus, $newStatus);
+
+            $recipientIds = $task->taskAssignments()->pluck('user_id')->all();
+            $recipientIds[] = $task->created_by;
+            $this->notificationService->notifyRecipients(
+                $task,
+                $request->user()->id,
+                $recipientIds,
+                'task_status_changed',
+                'Task status changed',
+                'Task status changed from '.$oldStatus.' to '.$newStatus.'.',
+            );
 
             return $task->load(['creator:id,name', 'department:id,name']);
         });
