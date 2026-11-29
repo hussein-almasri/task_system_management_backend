@@ -8,6 +8,7 @@ use App\Http\Requests\UpdateTaskStatusRequest;
 use App\Http\Resources\TaskResource;
 use App\Models\Task;
 use App\Services\TaskAccess;
+use App\Services\TaskHistoryLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -16,7 +17,10 @@ use Illuminate\Support\Facades\DB;
 
 class TaskController extends Controller
 {
-    public function __construct(private readonly TaskAccess $taskAccess) {}
+    public function __construct(
+        private readonly TaskAccess $taskAccess,
+        private readonly TaskHistoryLogger $historyLogger,
+    ) {}
 
     public function index(Request $request): AnonymousResourceCollection
     {
@@ -39,24 +43,39 @@ class TaskController extends Controller
 
     public function store(StoreTaskRequest $request): TaskResource
     {
-        $validated = $request->validated();
-        $user = $request->user();
-        $task = new Task;
-        $task->title = $validated['title'];
-        $task->description = $validated['description'];
-        $task->created_by = $user->id;
-        $task->department_id = $user->role->name === 'department_manager'
-            ? $user->department_id
-            : $validated['department_id'];
+        $task = DB::transaction(function () use ($request): Task {
+            $validated = $request->validated();
+            $user = $request->user();
+            $task = new Task;
+            $task->title = $validated['title'];
+            $task->description = $validated['description'];
+            $task->created_by = $user->id;
+            $task->department_id = $user->role->name === 'department_manager'
+                ? $user->department_id
+                : $validated['department_id'];
 
-        foreach (['status', 'priority', 'due_date'] as $field) {
-            if (array_key_exists($field, $validated)) {
-                $task->{$field} = $validated[$field];
+            foreach (['status', 'priority', 'due_date'] as $field) {
+                if (array_key_exists($field, $validated)) {
+                    $task->{$field} = $validated[$field];
+                }
             }
-        }
 
-        $task->save();
-        $task->refresh()->load(['creator:id,name', 'department:id,name']);
+            $task->save();
+            $this->historyLogger->record(
+                $task,
+                $user->id,
+                'task_created',
+                null,
+                [
+                    'title' => $task->title,
+                    'status' => $task->status,
+                    'priority' => $task->priority,
+                    'department_id' => $task->department_id,
+                ],
+            );
+
+            return $task->refresh()->load(['creator:id,name', 'department:id,name']);
+        });
 
         return new TaskResource($task);
     }
@@ -71,31 +90,68 @@ class TaskController extends Controller
 
     public function update(UpdateTaskRequest $request, Task $task): TaskResource
     {
-        $user = $request->user();
-        $this->taskAccess->ensureManageableBy($user, $task);
-        $validated = $request->validated();
+        $task = DB::transaction(function () use ($request, $task): Task {
+            $user = $request->user();
+            $this->taskAccess->ensureManageableBy($user, $task);
+            $validated = $request->validated();
 
-        foreach (['title', 'description', 'status', 'priority', 'due_date'] as $field) {
-            if (array_key_exists($field, $validated)) {
-                $task->{$field} = $validated[$field];
+            $fields = ['title', 'description', 'status', 'priority', 'due_date', 'department_id'];
+            $oldValues = [];
+            foreach ($fields as $field) {
+                if (array_key_exists($field, $validated) || ($field === 'department_id' && $user->role->name === 'admin')) {
+                    $oldValues[$field] = $task->{$field};
+                }
             }
-        }
 
-        if ($user->role->name === 'admin' && array_key_exists('department_id', $validated)) {
-            $task->department_id = (int) $validated['department_id'];
-        }
+            foreach (['title', 'description', 'status', 'priority', 'due_date'] as $field) {
+                if (array_key_exists($field, $validated)) {
+                    $task->{$field} = $validated[$field];
+                }
+            }
 
-        $task->save();
-        $task->load(['creator:id,name', 'department:id,name']);
+            if ($user->role->name === 'admin' && array_key_exists('department_id', $validated)) {
+                $task->department_id = (int) $validated['department_id'];
+            }
+
+            $changed = [];
+            foreach ($fields as $field) {
+                if (array_key_exists($field, $oldValues) && $task->isDirty($field)) {
+                    $changed[$field] = [
+                        'old' => $oldValues[$field],
+                        'new' => $task->{$field},
+                    ];
+                }
+            }
+
+            $task->save();
+
+            if ($changed !== []) {
+                $oldValue = [];
+                $newValue = [];
+                foreach ($changed as $field => $values) {
+                    $oldValue[$field] = $values['old'];
+                    $newValue[$field] = $values['new'];
+                }
+                $this->historyLogger->record($task, $user->id, 'task_updated', $oldValue, $newValue);
+            }
+
+            return $task->load(['creator:id,name', 'department:id,name']);
+        });
 
         return new TaskResource($task);
     }
 
     public function updateStatus(UpdateTaskStatusRequest $request, Task $task): TaskResource
     {
-        $task->status = $request->validated('status');
-        $task->save();
-        $task->load(['creator:id,name', 'department:id,name']);
+        $task = DB::transaction(function () use ($request, $task): Task {
+            $oldStatus = $task->status;
+            $newStatus = $request->validated('status');
+            $task->status = $newStatus;
+            $task->save();
+            $this->historyLogger->record($task, $request->user()->id, 'status_changed', $oldStatus, $newStatus);
+
+            return $task->load(['creator:id,name', 'department:id,name']);
+        });
 
         return new TaskResource($task);
     }

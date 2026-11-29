@@ -7,6 +7,7 @@ use App\Http\Resources\TaskAssignmentResource;
 use App\Models\Task;
 use App\Models\User;
 use App\Services\TaskAccess;
+use App\Services\TaskHistoryLogger;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -15,7 +16,10 @@ use Illuminate\Validation\ValidationException;
 
 class TaskAssignmentController extends Controller
 {
-    public function __construct(private readonly TaskAccess $taskAccess) {}
+    public function __construct(
+        private readonly TaskAccess $taskAccess,
+        private readonly TaskHistoryLogger $historyLogger,
+    ) {}
 
     public function index(Request $request, Task $task): AnonymousResourceCollection
     {
@@ -92,6 +96,10 @@ class TaskAssignmentController extends Controller
                 ->get()
                 ->keyBy('user_id');
 
+            $previousResponsibleId = $existingAssignments
+                ->first(fn ($assignment) => $assignment->is_responsible === true || (bool) $assignment->is_responsible)
+                ?->user_id;
+
             foreach ($existingAssignments as $assignment) {
                 $isResponsible = (int) $assignment->user_id === $responsibleUserId;
 
@@ -110,6 +118,32 @@ class TaskAssignmentController extends Controller
                     'user_id' => $userId,
                     'is_responsible' => $userId === $responsibleUserId,
                 ]);
+
+                $assignedUser = $selectedUsers->firstWhere('id', $userId);
+                $this->historyLogger->record(
+                    $task,
+                    $userId,
+                    'employee_assigned',
+                    null,
+                    [
+                        'user_id' => $userId,
+                        'name' => $assignedUser?->name,
+                        'email' => $assignedUser?->email,
+                    ],
+                );
+            }
+
+            if (
+                $previousResponsibleId === null
+                || (int) $previousResponsibleId !== $responsibleUserId
+            ) {
+                $this->historyLogger->record(
+                    $task,
+                    $responsibleUserId,
+                    'responsible_changed',
+                    $previousResponsibleId,
+                    $responsibleUserId,
+                );
             }
 
             return $this->assignedEmployees($task);
