@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\StoreTaskRequest;
 use App\Http\Requests\UpdateTaskRequest;
+use App\Http\Requests\UpdateTaskStatusRequest;
 use App\Http\Resources\TaskResource;
 use App\Models\Task;
 use App\Services\TaskAccess;
@@ -84,6 +85,15 @@ class TaskController extends Controller
             $task->department_id = (int) $validated['department_id'];
         }
 
+        $task->save();
+        $task->load(['creator:id,name', 'department:id,name']);
+
+        return new TaskResource($task);
+    }
+
+    public function updateStatus(UpdateTaskStatusRequest $request, Task $task): TaskResource
+    {
+        $task->status = $request->validated('status');
         $task->save();
         $task->load(['creator:id,name', 'department:id,name']);
 

@@ -42,6 +42,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('/tasks', [TaskController::class, 'index']);
         Route::get('/tasks/{task}', [TaskController::class, 'show'])->whereNumber('task');
         Route::get('/tasks/{task}/assignments', [TaskAssignmentController::class, 'index'])->whereNumber('task');
+        Route::patch('/tasks/{task}/status', [TaskController::class, 'updateStatus'])->whereNumber('task');
     });
 
     Route::middleware('role:admin,department_manager')->group(function () {

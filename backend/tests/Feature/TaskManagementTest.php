@@ -509,6 +509,92 @@ class TaskManagementTest extends TestCase
         $this->assertDatabaseHas('tasks', ['id' => $task->id]);
     }
 
+    public function test_assigned_employee_can_transition_task_status_and_reopen_completed_or_cancelled_tasks(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $creator = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $task = $this->createTask($creator, $department, 'Workflow task');
+        $this->assignTask($task, $employee);
+        Sanctum::actingAs($employee->load('role'));
+
+        $transitions = [
+            'in_progress',
+            'completed',
+            'pending',
+            'on_hold',
+            'cancelled',
+            'in_progress',
+        ];
+
+        foreach ($transitions as $status) {
+            $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => $status])
+                ->assertOk()
+                ->assertJsonPath('data.status', $status);
+
+            $this->assertDatabaseHas('tasks', ['id' => $task->id, 'status' => $status]);
+        }
+    }
+
+    public function test_admin_and_department_manager_can_update_task_status_within_access_rules(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $otherDepartment = $this->createDepartment('Finance');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $manager = $this->createUser('department_manager', $department, 'Manager', 'manager@example.test');
+        $otherManager = $this->createUser('department_manager', $otherDepartment, 'Other Manager', 'other-manager@example.test');
+        $task = $this->createTask($admin, $department, 'Managed task');
+
+        Sanctum::actingAs($admin->load('role'));
+        $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'in_progress'])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'in_progress');
+
+        Sanctum::actingAs($manager->load('role'));
+        $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'completed'])->assertOk();
+
+        Sanctum::actingAs($otherManager->load('role'));
+        $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'pending'])->assertNotFound();
+    }
+
+    public function test_disallowed_and_same_status_transitions_return_422(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $creator = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $task = $this->createTask($creator, $department, 'Validation task');
+        $this->assignTask($task, $employee);
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'pending'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('status');
+
+        $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'completed'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('status');
+    }
+
+    public function test_unassigned_or_cross_department_users_cannot_update_task_status(): void
+    {
+        $ownDepartment = $this->createDepartment('Engineering');
+        $otherDepartment = $this->createDepartment('Finance');
+        $creator = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $unassignedEmployee = $this->createUser('employee', $ownDepartment, 'Unassigned Employee', 'unassigned@example.test');
+        $otherEmployee = $this->createUser('employee', $otherDepartment, 'Other Employee', 'other@example.test');
+        $otherManager = $this->createUser('department_manager', $otherDepartment, 'Other Manager', 'other-manager@example.test');
+        $task = $this->createTask($creator, $ownDepartment, 'Restricted task');
+
+        Sanctum::actingAs($unassignedEmployee->load('role'));
+        $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'in_progress'])->assertNotFound();
+
+        Sanctum::actingAs($otherEmployee->load('role'));
+        $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'in_progress'])->assertNotFound();
+
+        Sanctum::actingAs($otherManager->load('role'));
+        $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'in_progress'])->assertNotFound();
+    }
+
     public function test_unauthenticated_users_receive_401_for_task_endpoints(): void
     {
         $department = $this->createDepartment('Engineering');
@@ -520,6 +606,7 @@ class TaskManagementTest extends TestCase
         $this->getJson('/api/tasks/'.$task->id)->assertUnauthorized();
         $this->putJson('/api/tasks/'.$task->id, [])->assertUnauthorized();
         $this->deleteJson('/api/tasks/'.$task->id)->assertUnauthorized();
+        $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'in_progress'])->assertUnauthorized();
     }
 
     public function test_inactive_users_are_blocked_from_task_endpoints(): void
@@ -528,9 +615,14 @@ class TaskManagementTest extends TestCase
         $employee = $this->createUser('employee', $department, 'Inactive Employee', 'inactive@example.test');
         $employee->status = 'inactive';
         $employee->save();
+        $task = $this->createTask($employee, $department, 'Inactive task');
         Sanctum::actingAs($employee->load('role'));
 
         $this->getJson('/api/tasks')
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Your account is inactive.');
+
+        $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'in_progress'])
             ->assertForbidden()
             ->assertJsonPath('message', 'Your account is inactive.');
     }
