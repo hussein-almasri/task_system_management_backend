@@ -107,7 +107,13 @@ class TaskController extends Controller
     public function show(Request $request, Task $task): TaskResource
     {
         $this->taskAccess->ensureViewableTo($request->user(), $task);
-        $task->load(['creator:id,name', 'department:id,name']);
+        $task
+            ->load([
+                'creator:id,name',
+                'department:id,name',
+                'assignments.user:id,name,email',
+            ])
+            ->loadCount(['comments', 'attachments']);
 
         return new TaskResource($task);
     }

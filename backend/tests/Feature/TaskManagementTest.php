@@ -214,6 +214,37 @@ class TaskManagementTest extends TestCase
         $this->assertDatabaseMissing('tasks', ['id' => $firstTask->id]);
     }
 
+    public function test_task_detail_includes_related_counts_and_assignments(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $manager = $this->createUser('department_manager', $department, 'Manager', 'manager@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $task = $this->createTask($manager, $department, 'Detailed task');
+        $this->assignTask($task, $employee);
+        DB::table('task_comments')->insert([
+            'task_id' => $task->id,
+            'user_id' => $employee->id,
+            'comment' => 'Task comment',
+        ]);
+        DB::table('task_attachments')->insert([
+            'task_id' => $task->id,
+            'uploaded_by' => $employee->id,
+            'file_path' => 'task-attachments/example.pdf',
+            'file_name' => 'example.pdf',
+        ]);
+        Sanctum::actingAs($manager->load('role'));
+
+        $this->getJson('/api/tasks/'.$task->id)
+            ->assertOk()
+            ->assertJsonPath('data.comments_count', 1)
+            ->assertJsonPath('data.attachments_count', 1)
+            ->assertJsonCount(1, 'data.assignments')
+            ->assertJsonPath('data.assignments.0.user_id', $employee->id)
+            ->assertJsonPath('data.assignments.0.user.id', $employee->id)
+            ->assertJsonPath('data.assignments.0.user.name', 'Employee')
+            ->assertJsonPath('data.assignments.0.user.email', 'employee@example.test');
+    }
+
     public function test_delete_preserves_tasks_that_have_restrictive_child_records(): void
     {
         $department = $this->createDepartment('Engineering');

@@ -26,6 +26,9 @@ class TaskResource extends JsonResource
                 'id' => $this->department->id,
                 'name' => $this->department->name,
             ]),
+            'comments_count' => $this->whenCounted('comments'),
+            'attachments_count' => $this->whenCounted('attachments'),
+            'assignments' => TaskAssignmentResource::collection($this->whenLoaded('assignments')),
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];
