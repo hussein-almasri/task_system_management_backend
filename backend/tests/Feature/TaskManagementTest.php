@@ -708,6 +708,55 @@ class TaskManagementTest extends TestCase
         );
     }
 
+    public function test_authorized_user_can_view_task_history(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $manager = $this->createUser('department_manager', $department, 'Manager', 'manager@example.test');
+        $task = $this->createTask($manager, $department, 'History task');
+        $firstId = DB::table('task_history')->insertGetId([
+            'task_id' => $task->id,
+            'user_id' => $manager->id,
+            'action' => 'status_changed',
+            'old_value' => 'pending',
+            'new_value' => 'in_progress',
+            'created_at' => now()->subMinute(),
+        ]);
+        $latestId = DB::table('task_history')->insertGetId([
+            'task_id' => $task->id,
+            'user_id' => $manager->id,
+            'action' => 'task_updated',
+            'old_value' => '{"title":"Old title"}',
+            'new_value' => '{"title":"New title"}',
+            'created_at' => now(),
+        ]);
+        Sanctum::actingAs($manager->load('role'));
+
+        $this->getJson('/api/tasks/'.$task->id.'/history')
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.id', $latestId)
+            ->assertJsonPath('data.0.task_id', $task->id)
+            ->assertJsonPath('data.0.user_id', $manager->id)
+            ->assertJsonPath('data.0.action', 'task_updated')
+            ->assertJsonPath('data.0.old_value', '{"title":"Old title"}')
+            ->assertJsonPath('data.0.new_value', '{"title":"New title"}')
+            ->assertJsonPath('data.0.user.id', $manager->id)
+            ->assertJsonPath('data.0.user.name', 'Manager')
+            ->assertJsonPath('data.1.id', $firstId);
+    }
+
+    public function test_unauthorized_user_cannot_view_task_history(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $otherDepartment = $this->createDepartment('Finance');
+        $creator = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $manager = $this->createUser('department_manager', $otherDepartment, 'Manager', 'manager@example.test');
+        $task = $this->createTask($creator, $department, 'Private history task');
+        Sanctum::actingAs($manager->load('role'));
+
+        $this->getJson('/api/tasks/'.$task->id.'/history')->assertNotFound();
+    }
+
     public function test_status_change_records_old_and_new_status(): void
     {
         $department = $this->createDepartment('Engineering');

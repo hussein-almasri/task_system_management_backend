@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Http\Requests\StoreTaskRequest;
 use App\Http\Requests\UpdateTaskRequest;
 use App\Http\Requests\UpdateTaskStatusRequest;
+use App\Http\Resources\TaskHistoryResource;
 use App\Http\Resources\TaskResource;
 use App\Models\Task;
 use App\Services\TaskAccess;
@@ -88,6 +89,13 @@ class TaskController extends Controller
         $task->load(['creator:id,name', 'department:id,name']);
 
         return new TaskResource($task);
+    }
+
+    public function history(Request $request, Task $task): AnonymousResourceCollection
+    {
+        $this->taskAccess->ensureViewableTo($request->user(), $task);
+
+        return TaskHistoryResource::collection($task->histories()->with('user:id,name')->latest('id')->get());
     }
 
     public function update(UpdateTaskRequest $request, Task $task): TaskResource
