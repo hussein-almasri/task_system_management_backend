@@ -41,6 +41,27 @@ class TaskController extends Controller
                 ->whereHas('taskAssignments', fn ($assignments) => $assignments->where('user_id', $user->id));
         }
 
+        if ($request->filled('status')) {
+            $query->where('status', $request->query('status'));
+        }
+
+        if ($request->filled('priority')) {
+            $query->where('priority', $request->query('priority'));
+        }
+
+        if ($user->role->name === 'admin' && $request->filled('department_id')) {
+            $query->where('department_id', $request->query('department_id'));
+        }
+
+        if ($request->filled('search')) {
+            $search = $request->query('search');
+            $query->where(function ($tasks) use ($search): void {
+                $tasks
+                    ->where('title', 'LIKE', '%'.$search.'%')
+                    ->orWhere('description', 'LIKE', '%'.$search.'%');
+            });
+        }
+
         return TaskResource::collection($query->orderBy('id')->get());
     }
 

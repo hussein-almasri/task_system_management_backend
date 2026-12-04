@@ -340,6 +340,55 @@ class TaskManagementTest extends TestCase
         $this->getJson('/api/tasks/'.$otherDepartmentTask->id)->assertNotFound();
     }
 
+    public function test_status_and_priority_filters_keep_department_manager_role_scoping(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $otherDepartment = $this->createDepartment('Finance');
+        $manager = $this->createUser('department_manager', $department, 'Manager', 'manager@example.test');
+        $ownMatch = $this->createTask($manager, $department, 'Matching task');
+        $ownMatch->status = 'in_progress';
+        $ownMatch->priority = 'high';
+        $ownMatch->save();
+        $ownMismatch = $this->createTask($manager, $department, 'Mismatching task');
+        $ownMismatch->status = 'in_progress';
+        $ownMismatch->priority = 'low';
+        $ownMismatch->save();
+        $foreignMatch = $this->createTask($manager, $otherDepartment, 'Foreign matching task');
+        $foreignMatch->status = 'in_progress';
+        $foreignMatch->priority = 'high';
+        $foreignMatch->save();
+        Sanctum::actingAs($manager->load('role'));
+
+        $this->getJson('/api/tasks?status=in_progress&priority=high')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $ownMatch->id);
+    }
+
+    public function test_search_filters_title_and_description_without_bypassing_employee_scope(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $otherDepartment = $this->createDepartment('Finance');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $creator = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $titleMatch = $this->createTask($creator, $department, 'RELEASE readiness');
+        $descriptionMatch = $this->createTask($creator, $department, 'Documentation task');
+        $descriptionMatch->description = 'Review the release checklist.';
+        $descriptionMatch->save();
+        $unassignedMatch = $this->createTask($creator, $department, 'Unassigned release');
+        $foreignMatch = $this->createTask($creator, $otherDepartment, 'Foreign release');
+        $this->assignTask($titleMatch, $employee);
+        $this->assignTask($descriptionMatch, $employee);
+        $this->assignTask($foreignMatch, $employee);
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->getJson('/api/tasks?search=reLeAsE')
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.id', $titleMatch->id)
+            ->assertJsonPath('data.1.id', $descriptionMatch->id);
+    }
+
     public function test_admin_can_assign_employees_across_departments_and_keep_one_responsible_assignee(): void
     {
         $department = $this->createDepartment('Engineering');
