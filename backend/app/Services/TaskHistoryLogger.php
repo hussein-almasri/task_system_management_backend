@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Task;
 use App\Models\TaskHistory;
+use Illuminate\Support\Carbon;
 
 class TaskHistoryLogger
 {
@@ -29,7 +30,7 @@ class TaskHistoryLogger
             return (string) $value;
         }
 
-        if ($value instanceof \Illuminate\Support\Carbon) {
+        if ($value instanceof Carbon) {
             return $value->toDateTimeString();
         }
 
