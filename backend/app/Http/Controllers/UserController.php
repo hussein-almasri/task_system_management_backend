@@ -65,8 +65,15 @@ class UserController extends Controller
             $validated['password'] = Hash::make($validated['password']);
         }
 
-        $user->fill($validated);
-        $user->save();
+        DB::transaction(function () use ($user, $validated): void {
+            $user->fill($validated);
+            $user->save();
+
+            if ($user->status === 'inactive') {
+                $user->tokens()->delete();
+            }
+        });
+
         $user->load(['role', 'department']);
 
         return new UserResource($user);
@@ -80,7 +87,7 @@ class UserController extends Controller
             $user->status = $status;
             $user->save();
 
-            if ($status === 'inactive') {
+            if ($user->status === 'inactive') {
                 $user->tokens()->delete();
             }
         });

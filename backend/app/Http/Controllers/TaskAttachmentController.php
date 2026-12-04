@@ -10,9 +10,12 @@ use App\Services\TaskAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Throwable;
 
 class TaskAttachmentController extends Controller
 {
@@ -35,7 +38,8 @@ class TaskAttachmentController extends Controller
         $file = $request->file('file');
         $extension = $file->getClientOriginalExtension();
         $storedName = Str::uuid()->toString().($extension !== '' ? '.'.$extension : '');
-        $filePath = Storage::disk('local')->putFileAs(
+        $disk = Storage::disk('local');
+        $filePath = $disk->putFileAs(
             'task-attachments/'.$task->id,
             $file,
             $storedName,
@@ -45,14 +49,32 @@ class TaskAttachmentController extends Controller
             abort(500, 'The attachment could not be stored.');
         }
 
-        $attachment = TaskAttachment::query()->create([
-            'task_id' => $task->id,
-            'uploaded_by' => $request->user()->id,
-            'file_path' => $filePath,
-            'file_name' => $file->getClientOriginalName(),
-            'mime_type' => $file->getMimeType(),
-            'file_size' => $file->getSize(),
-        ]);
+        try {
+            $attachment = DB::transaction(fn () => TaskAttachment::query()->create([
+                'task_id' => $task->id,
+                'uploaded_by' => $request->user()->id,
+                'file_path' => $filePath,
+                'file_name' => $file->getClientOriginalName(),
+                'mime_type' => $file->getMimeType(),
+                'file_size' => $file->getSize(),
+            ]));
+        } catch (Throwable $exception) {
+            try {
+                if (! $disk->delete($filePath)) {
+                    Log::error('Failed to remove a task attachment after its database write failed.', [
+                        'task_id' => $task->id,
+                    ]);
+                }
+            } catch (Throwable $cleanupException) {
+                Log::error('Failed to remove a task attachment after its database write failed.', [
+                    'task_id' => $task->id,
+                    'exception' => $cleanupException,
+                ]);
+            }
+
+            throw $exception;
+        }
+
         $attachment->load('uploader:id,name');
 
         return (new TaskAttachmentResource($attachment))

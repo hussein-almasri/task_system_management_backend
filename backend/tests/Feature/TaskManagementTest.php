@@ -8,11 +8,11 @@ use App\Models\Task;
 use App\Models\TaskAttachment;
 use App\Models\User;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Http\UploadedFile;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -80,6 +80,7 @@ class TaskManagementTest extends TestCase
             $table->unsignedInteger('created_by');
             $table->unsignedInteger('department_id');
             $table->timestamps();
+            $table->softDeletes();
             $table->index('created_by');
             $table->index('department_id');
             $table->foreign('created_by')->references('id')->on('users')->restrictOnDelete()->restrictOnUpdate();
@@ -211,7 +212,8 @@ class TaskManagementTest extends TestCase
             ->assertJsonPath('data.created_by', $creator->id);
 
         $this->deleteJson('/api/tasks/'.$firstTask->id)->assertNoContent();
-        $this->assertDatabaseMissing('tasks', ['id' => $firstTask->id]);
+        $this->assertSoftDeleted('tasks', ['id' => $firstTask->id]);
+        $this->getJson('/api/tasks/'.$firstTask->id)->assertNotFound();
     }
 
     public function test_task_detail_includes_related_counts_and_assignments(): void
@@ -245,7 +247,7 @@ class TaskManagementTest extends TestCase
             ->assertJsonPath('data.assignments.0.user.email', 'employee@example.test');
     }
 
-    public function test_delete_preserves_tasks_that_have_restrictive_child_records(): void
+    public function test_task_soft_deletion_preserves_restrictive_child_records(): void
     {
         $department = $this->createDepartment('Engineering');
         $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
@@ -287,13 +289,44 @@ class TaskManagementTest extends TestCase
         Sanctum::actingAs($admin->load('role'));
 
         $this->deleteJson('/api/tasks/'.$task->id)
-            ->assertConflict()
-            ->assertJsonPath('message', 'The task cannot be deleted while related records exist.');
+            ->assertNoContent();
 
-        $this->assertDatabaseHas('tasks', ['id' => $task->id]);
+        $this->assertSoftDeleted('tasks', ['id' => $task->id]);
         foreach (['task_assignments', 'task_history', 'notifications', 'task_comments', 'task_attachments'] as $table) {
             $this->assertDatabaseHas($table, ['task_id' => $task->id]);
         }
+
+        $this->getJson('/api/tasks')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+        $this->getJson('/api/tasks/'.$task->id)->assertNotFound();
+        $this->getJson('/api/tasks/'.$task->id.'/history')->assertNotFound();
+        $this->getJson('/api/tasks/'.$task->id.'/assignments')->assertNotFound();
+    }
+
+    public function test_deleting_an_api_created_task_soft_deletes_it_and_preserves_history(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'soft-delete-admin@example.test');
+        Sanctum::actingAs($admin->load('role'));
+
+        $taskId = $this->postJson('/api/tasks', [
+            'title' => 'Task with permanent history',
+            'description' => 'History must remain after deletion.',
+            'department_id' => $department->id,
+        ])
+            ->assertCreated()
+            ->json('data.id');
+
+        $this->deleteJson('/api/tasks/'.$taskId)->assertNoContent();
+
+        $this->assertSoftDeleted('tasks', ['id' => $taskId]);
+        $this->assertDatabaseHas('task_history', [
+            'task_id' => $taskId,
+            'action' => 'task_created',
+            'user_id' => $admin->id,
+        ]);
+        $this->getJson('/api/tasks/'.$taskId)->assertNotFound();
     }
 
     public function test_department_manager_creates_tasks_in_their_department_only(): void
@@ -418,6 +451,37 @@ class TaskManagementTest extends TestCase
             ->assertJsonCount(2, 'data')
             ->assertJsonPath('data.0.id', $titleMatch->id)
             ->assertJsonPath('data.1.id', $descriptionMatch->id);
+    }
+
+    public function test_task_list_rejects_malformed_filters_and_non_admin_department_filter(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $otherDepartment = $this->createDepartment('Finance');
+        $admin = $this->createUser('admin', null, 'Admin', 'filter-admin@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'filter-validation@example.test');
+        $creator = $this->createUser('admin', null, 'Creator', 'filter-creator@example.test');
+        $this->createTask($creator, $department, 'Engineering filter task');
+        $this->createTask($creator, $otherDepartment, 'Finance filter task');
+
+        Sanctum::actingAs($admin->load('role'));
+        $this->getJson('/api/tasks?department_id='.$department->id)
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.department_id', $department->id);
+
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->getJson('/api/tasks?status=unknown')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('status');
+
+        $this->getJson('/api/tasks?search%5B%5D=task')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('search');
+
+        $this->getJson('/api/tasks?department_id='.$department->id)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('department_id');
     }
 
     public function test_admin_can_assign_employees_across_departments_and_keep_one_responsible_assignee(): void
@@ -708,6 +772,23 @@ class TaskManagementTest extends TestCase
         $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'pending'])->assertNotFound();
     }
 
+    public function test_task_update_endpoint_enforces_status_transitions(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'status-update-admin@example.test');
+        $task = $this->createTask($admin, $department, 'Status update task');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->putJson('/api/tasks/'.$task->id, ['status' => 'completed'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('status');
+        $this->assertDatabaseHas('tasks', ['id' => $task->id, 'status' => 'pending']);
+
+        $this->putJson('/api/tasks/'.$task->id, ['status' => 'in_progress'])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'in_progress');
+    }
+
     public function test_disallowed_and_same_status_transitions_return_422(): void
     {
         $department = $this->createDepartment('Engineering');
@@ -877,12 +958,12 @@ class TaskManagementTest extends TestCase
 
         $this->assertDatabaseHas('task_history', [
             'task_id' => $task->id,
-            'user_id' => $firstEmployee->id,
+            'user_id' => $admin->id,
             'action' => 'employee_assigned',
         ]);
         $this->assertDatabaseHas('task_history', [
             'task_id' => $task->id,
-            'user_id' => $firstEmployee->id,
+            'user_id' => $admin->id,
             'action' => 'responsible_changed',
             'old_value' => null,
             'new_value' => (string) $firstEmployee->id,
@@ -908,17 +989,22 @@ class TaskManagementTest extends TestCase
         ])->assertOk();
 
         $this->assertSame(
-            1,
+            2,
             DB::table('task_history')
                 ->where('task_id', $task->id)
                 ->where('action', 'employee_assigned')
-                ->where('user_id', $firstEmployee->id)
+                ->where('user_id', $admin->id)
                 ->count(),
         );
         $this->assertDatabaseHas('task_history', [
             'task_id' => $task->id,
-            'user_id' => $secondEmployee->id,
+            'user_id' => $admin->id,
             'action' => 'employee_assigned',
+            'new_value' => json_encode([
+                'user_id' => $secondEmployee->id,
+                'name' => $secondEmployee->name,
+                'email' => $secondEmployee->email,
+            ], JSON_UNESCAPED_SLASHES),
         ]);
         $this->assertSame(
             2,
@@ -1080,6 +1166,9 @@ class TaskManagementTest extends TestCase
         $this->getJson('/api/notifications?unread_only=1')
             ->assertOk()
             ->assertJsonCount(1, 'data');
+        $this->getJson('/api/notifications?unread_only=not-a-boolean')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('unread_only');
 
         $this->patchJson('/api/notifications/'.$ownNotificationId.'/read')
             ->assertOk()
@@ -1130,15 +1219,19 @@ class TaskManagementTest extends TestCase
             ->assertCreated()
             ->assertJsonPath('data.task_id', $task->id)
             ->assertJsonPath('data.uploaded_by', $admin->id)
-            ->assertJsonPath('data.file_name', 'release.pdf');
+            ->assertJsonPath('data.file_name', 'release.pdf')
+            ->assertJsonMissingPath('data.file_path');
 
         $attachmentId = $upload->json('data.id');
-        Storage::disk('local')->assertExists($upload->json('data.file_path'));
+        $storedFiles = Storage::disk('local')->allFiles('task-attachments/'.$task->id);
+        $this->assertCount(1, $storedFiles);
+        Storage::disk('local')->assertExists($storedFiles[0]);
 
         Sanctum::actingAs($manager->load('role'));
         $this->getJson('/api/tasks/'.$task->id.'/attachments')
             ->assertOk()
             ->assertJsonCount(1, 'data')
+            ->assertJsonMissingPath('data.0.file_path')
             ->assertJsonPath('data.0.id', $attachmentId);
         $this->getJson('/api/tasks/'.$task->id.'/attachments/'.$attachmentId.'/download')
             ->assertOk();
@@ -1217,6 +1310,27 @@ class TaskManagementTest extends TestCase
         ])
             ->assertUnprocessable()
             ->assertJsonValidationErrors('file');
+    }
+
+    public function test_failed_attachment_database_write_removes_the_stored_file(): void
+    {
+        Storage::fake('local');
+
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'attachment-write-failure@example.test');
+        $task = $this->createTask($admin, $department, 'Attachment write failure');
+        Sanctum::actingAs($admin->load('role'));
+        DB::unprepared(
+            'CREATE TRIGGER fail_task_attachment_insert BEFORE INSERT ON task_attachments '
+            ."BEGIN SELECT RAISE(ABORT, 'simulated database failure'); END",
+        );
+
+        $this->postJson('/api/tasks/'.$task->id.'/attachments', [
+            'file' => UploadedFile::fake()->create('failed.pdf', 100, 'application/pdf'),
+        ])->assertServerError();
+
+        $this->assertSame([], Storage::disk('local')->allFiles('task-attachments/'.$task->id));
+        $this->assertDatabaseCount('task_attachments', 0);
     }
 
     public function test_unauthenticated_users_receive_401_for_task_endpoints(): void

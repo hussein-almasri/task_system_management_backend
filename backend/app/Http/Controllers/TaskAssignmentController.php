@@ -6,9 +6,9 @@ use App\Http\Requests\AssignTaskUsersRequest;
 use App\Http\Resources\TaskAssignmentResource;
 use App\Models\Task;
 use App\Models\User;
+use App\Services\NotificationService;
 use App\Services\TaskAccess;
 use App\Services\TaskHistoryLogger;
-use App\Services\NotificationService;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -124,7 +124,7 @@ class TaskAssignmentController extends Controller
                 $assignedUser = $selectedUsers->firstWhere('id', $userId);
                 $this->historyLogger->record(
                     $task,
-                    $userId,
+                    $actor->id,
                     'employee_assigned',
                     null,
                     [
@@ -150,7 +150,7 @@ class TaskAssignmentController extends Controller
             ) {
                 $this->historyLogger->record(
                     $task,
-                    $responsibleUserId,
+                    $actor->id,
                     'responsible_changed',
                     $previousResponsibleId,
                     $responsibleUserId,
@@ -164,11 +164,11 @@ class TaskAssignmentController extends Controller
     }
 
     private function assignedEmployees(Task $task): Collection
-        {
-            return $task->taskAssignments()
-                ->whereHas('user.role', fn ($query) => $query->where('name', 'employee'))
-                ->with('user:id,name,email')
-                ->orderBy('id')
-                ->get();
-        }
+    {
+        return $task->taskAssignments()
+            ->whereHas('user.role', fn ($query) => $query->where('name', 'employee'))
+            ->with('user:id,name,email')
+            ->orderBy('id')
+            ->get();
+    }
 }

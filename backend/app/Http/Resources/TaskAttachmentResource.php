@@ -13,7 +13,6 @@ class TaskAttachmentResource extends JsonResource
             'id' => $this->id,
             'task_id' => $this->task_id,
             'uploaded_by' => $this->uploaded_by,
-            'file_path' => $this->file_path,
             'file_name' => $this->file_name,
             'mime_type' => $this->mime_type,
             'file_size' => $this->file_size,

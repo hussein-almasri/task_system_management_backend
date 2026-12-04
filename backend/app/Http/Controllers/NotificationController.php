@@ -12,6 +12,10 @@ class NotificationController extends Controller
 {
     public function index(Request $request): AnonymousResourceCollection
     {
+        $request->validate([
+            'unread_only' => ['sometimes', 'boolean'],
+        ]);
+
         $query = Notification::query()
             ->where('user_id', $request->user()->id);
 

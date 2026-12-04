@@ -1,6 +1,6 @@
 # API Contract
 
-Base URL: `/api`. Unless noted otherwise, successful single-resource responses use
+Base URL: `/api`. Login is limited to five attempts per minute per client IP. Unless noted otherwise, successful single-resource responses use
 `{"data": ...}` and resource collections use `{"data": [...]}`. Collection endpoints
 return all matching records in the stated order; they are not paginated.
 
@@ -53,18 +53,19 @@ user returns `404`.
 
 ## Tasks
 
-All endpoints in this module are available to `admin`, `department_manager`, and
-`employee`. Visibility is scoped: admins can view any task; managers can view tasks in
-their department; employees can view tasks assigned to them in their department. Tasks
-outside the caller's visibility return `404`.
+Task reads are available to `admin`, `department_manager`, and `employee`. Task creation,
+update, and deletion are limited to `admin` and `department_manager`. Visibility is
+scoped: admins can view any task; managers can view tasks in their department; employees
+can view tasks assigned to them in their department. Tasks outside the caller's
+visibility return `404`.
 
 | Method & URL | Request body / query | Success response keys |
 |---|---|---|
-| `GET /api/tasks` | Optional query: `status` (exact), `priority` (exact), `search` (LIKE match on title or description); `department_id` (exact, applied only for admins). | `data[]`: task fields below, including loaded `creator` (`id`, `name`) and `department` (`id`, `name`). Count and assignment fields are omitted on this endpoint. |
+| `GET /api/tasks` | Optional query: `status` (`pending`, `in_progress`, `on_hold`, `completed`, `cancelled`), `priority` (`low`, `medium`, `high`, `urgent`), `search` (string, max 255; LIKE match on title or description); `department_id` (existing department ID, applied only for admins; prohibited for other roles). | `data[]`: task fields below, including loaded `creator` (`id`, `name`) and `department` (`id`, `name`). Count and assignment fields are omitted on this endpoint. |
 | `GET /api/tasks/{task}` | Numeric `task` path parameter | `data`: task fields below, plus `comments_count`, `attachments_count`, `assignments[]` |
 | `POST /api/tasks` | `admin` or `department_manager`. JSON: `title` (required string, max 255), `description` (required string), `status` (optional: `pending`, `in_progress`, `on_hold`, `completed`, `cancelled`), `priority` (optional: `low`, `medium`, `high`, `urgent`), `due_date` (optional nullable date), `department_id` (required existing ID for admin; optional existing ID for manager and must match their department if supplied). | `data`: task fields below, including loaded `creator` and `department`; count and assignment fields are omitted. |
 | `PUT /api/tasks/{task}` | `admin` or `department_manager`. Numeric `task` path parameter. JSON accepts any subset of `title`, `description`, `status`, `priority`, `due_date`, `department_id`; at least one is required. Constraints and enums match task creation. Managers cannot change the department. | `data`: task fields below, including loaded `creator` and `department`; count and assignment fields are omitted. |
-| `DELETE /api/tasks/{task}` | `admin` or `department_manager`. Numeric `task` path parameter. | `204` with no body when deleted; `409` JSON `message` when related records prevent deletion. |
+| `DELETE /api/tasks/{task}` | `admin` or `department_manager`. Numeric `task` path parameter. | `204` with no body when soft-deleted. The task row and related history/records remain in the database; normal task queries and route binding no longer return it. |
 
 Task resource fields: `id`, `title`, `description`, `status`, `priority`, `due_date`,
 `created_by`, `department_id`, `creator`, `department`, `created_at`, `updated_at`.
@@ -107,7 +108,7 @@ Allowed transitions: `pending` → `in_progress`, `on_hold`, `cancelled`;
 
 | Method & URL | Allowed roles | Request body / query | Success response keys |
 |---|---|---|---|
-| `GET /api/tasks/{task}/attachments` | `admin`, `department_manager`, `employee`, subject to task visibility | Numeric `task` path parameter | `data[]`: `id`, `task_id`, `uploaded_by`, `file_path`, `file_name`, `mime_type`, `file_size`, `created_at`, `uploader` (`id`, `name`) |
+| `GET /api/tasks/{task}/attachments` | `admin`, `department_manager`, `employee`, subject to task visibility | Numeric `task` path parameter | `data[]`: `id`, `task_id`, `uploaded_by`, `file_name`, `mime_type`, `file_size`, `created_at`, `uploader` (`id`, `name`) |
 | `POST /api/tasks/{task}/attachments` | `admin`, `department_manager`, `employee`, subject to task visibility | `multipart/form-data`: `file` (required, max 10,240 KB; extensions: `pdf`, `doc`, `docx`, `xls`, `xlsx`, `csv`, `txt`, `png`, `jpg`, `jpeg`, `webp`, `zip`) | `201`, `data`: attachment fields above |
 | `GET /api/tasks/{task}/attachments/{attachment}/download` | `admin`, `department_manager`, `employee`, subject to task visibility and attachment belonging to task | Numeric `task` and `attachment` path parameters | File download response (binary; not JSON) |
 
@@ -117,6 +118,6 @@ Users can access only their own notifications.
 
 | Method & URL | Allowed roles | Request body / query | Success response keys |
 |---|---|---|---|
-| `GET /api/notifications` | `admin`, `department_manager`, `employee` | Optional query: `unread_only` (boolean; when true, only unread notifications are listed) | `data[]`: `id`, `user_id`, `task_id`, `type`, `title`, `message`, `is_read`, `created_at`; `meta`: `unread_count` |
+| `GET /api/notifications` | `admin`, `department_manager`, `employee` | Optional query: `unread_only` (boolean; when true, only unread notifications are listed; invalid values return `422`) | `data[]`: `id`, `user_id`, `task_id`, `type`, `title`, `message`, `is_read`, `created_at`; `meta`: `unread_count` |
 | `PATCH /api/notifications/read-all` | `admin`, `department_manager`, `employee` | None | `message`, `updated_count` |
 | `PATCH /api/notifications/{notification}/read` | `admin`, `department_manager`, `employee`; notification must belong to caller | Numeric `notification` path parameter. No body. | `data`: notification fields above |

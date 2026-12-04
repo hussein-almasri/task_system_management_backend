@@ -71,6 +71,84 @@ class UserAndDepartmentManagementTest extends TestCase
             ->get('/_test/role-protected', fn () => response()->json(['authorized' => true]));
     }
 
+    public function test_user_can_log_in_and_receive_a_sanctum_token(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $user = $this->createUser('employee', $department, 'Employee', 'login@example.test');
+
+        $this->postJson('/api/login', [
+            'email' => $user->email,
+            'password' => 'fixture-password',
+        ])
+            ->assertOk()
+            ->assertJsonPath('message', 'Login successful.')
+            ->assertJsonPath('user.id', $user->id)
+            ->assertJsonPath('user.role', 'employee')
+            ->assertJsonStructure(['token', 'user' => ['id', 'name', 'email', 'role', 'department_id']]);
+
+        $this->assertSame(1, $user->tokens()->count());
+    }
+
+    public function test_login_rejects_invalid_credentials(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $user = $this->createUser('employee', $department, 'Employee', 'login@example.test');
+
+        $this->postJson('/api/login', [
+            'email' => $user->email,
+            'password' => 'incorrect-password',
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('email');
+    }
+
+    public function test_login_is_rate_limited(): void
+    {
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            $this->postJson('/api/login', [
+                'email' => 'missing@example.test',
+                'password' => 'incorrect-password',
+            ])->assertUnprocessable();
+        }
+
+        $this->postJson('/api/login', [
+            'email' => 'missing@example.test',
+            'password' => 'incorrect-password',
+        ])->assertStatus(429);
+    }
+
+    public function test_logout_revokes_the_current_sanctum_token(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $user = $this->createUser('employee', $department, 'Employee', 'logout@example.test');
+        $token = $user->createToken('test-device')->plainTextToken;
+
+        $this->withToken($token)
+            ->postJson('/api/logout')
+            ->assertOk()
+            ->assertJsonPath('message', 'Logout successful.');
+
+        $this->assertSame(0, $user->tokens()->count());
+        app('auth')->forgetGuards();
+        $this->withToken($token)->getJson('/api/me')->assertUnauthorized();
+    }
+
+    public function test_authenticated_user_can_fetch_me_with_role_and_department(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $user = $this->createUser('employee', $department, 'Employee', 'me@example.test');
+        Sanctum::actingAs($user->load(['role', 'department']));
+
+        $this->getJson('/api/me')
+            ->assertOk()
+            ->assertJsonPath('id', $user->id)
+            ->assertJsonPath('role.name', 'employee')
+            ->assertJsonPath('department.name', 'Engineering')
+            ->assertJsonMissingPath('data')
+            ->assertJsonMissingPath('password')
+            ->assertJsonMissingPath('remember_token');
+    }
+
     public function test_admin_can_list_all_users_without_sensitive_fields(): void
     {
         $department = $this->createDepartment('Engineering');
@@ -197,6 +275,22 @@ class UserAndDepartmentManagementTest extends TestCase
         $this->actingAsRole('admin');
 
         $this->patchJson('/api/users/'.$user->id.'/status', ['status' => 'inactive'])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'inactive');
+
+        $this->assertSame(0, $user->tokens()->count());
+    }
+
+    public function test_put_user_deactivation_revokes_all_of_their_tokens(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'put-deactivate-admin@example.test');
+        $user = $this->createUser('employee', $department, 'Employee', 'put-deactivate@example.test');
+        $user->createToken('phone');
+        $user->createToken('tablet');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->putJson('/api/users/'.$user->id, ['status' => 'inactive'])
             ->assertOk()
             ->assertJsonPath('data.status', 'inactive');
 

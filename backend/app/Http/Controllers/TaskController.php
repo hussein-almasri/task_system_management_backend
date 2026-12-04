@@ -8,14 +8,15 @@ use App\Http\Requests\UpdateTaskStatusRequest;
 use App\Http\Resources\TaskHistoryResource;
 use App\Http\Resources\TaskResource;
 use App\Models\Task;
+use App\Services\NotificationService;
 use App\Services\TaskAccess;
 use App\Services\TaskHistoryLogger;
-use App\Services\NotificationService;
-use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class TaskController extends Controller
 {
@@ -28,6 +29,33 @@ class TaskController extends Controller
     public function index(Request $request): AnonymousResourceCollection
     {
         $user = $request->user();
+        $filterRules = [];
+
+        if ($request->filled('status')) {
+            $filterRules['status'] = [
+                'string',
+                Rule::in(['pending', 'in_progress', 'on_hold', 'completed', 'cancelled']),
+            ];
+        }
+
+        if ($request->filled('priority')) {
+            $filterRules['priority'] = [
+                'string',
+                Rule::in(['low', 'medium', 'high', 'urgent']),
+            ];
+        }
+
+        if ($request->filled('search')) {
+            $filterRules['search'] = ['string', 'max:255'];
+        }
+
+        if ($request->filled('department_id')) {
+            $filterRules['department_id'] = $user->role->name === 'admin'
+                ? ['integer', 'exists:department,id']
+                : ['prohibited'];
+        }
+
+        $filters = $request->validate($filterRules);
         $query = Task::query()->with(['creator:id,name', 'department:id,name']);
 
         if ($user->role->name === 'department_manager') {
@@ -41,20 +69,20 @@ class TaskController extends Controller
                 ->whereHas('taskAssignments', fn ($assignments) => $assignments->where('user_id', $user->id));
         }
 
-        if ($request->filled('status')) {
-            $query->where('status', $request->query('status'));
+        if (array_key_exists('status', $filters)) {
+            $query->where('status', $filters['status']);
         }
 
-        if ($request->filled('priority')) {
-            $query->where('priority', $request->query('priority'));
+        if (array_key_exists('priority', $filters)) {
+            $query->where('priority', $filters['priority']);
         }
 
-        if ($user->role->name === 'admin' && $request->filled('department_id')) {
-            $query->where('department_id', $request->query('department_id'));
+        if (array_key_exists('department_id', $filters)) {
+            $query->where('department_id', $filters['department_id']);
         }
 
-        if ($request->filled('search')) {
-            $search = $request->query('search');
+        if (array_key_exists('search', $filters)) {
+            $search = $filters['search'];
             $query->where(function ($tasks) use ($search): void {
                 $tasks
                     ->where('title', 'LIKE', '%'.$search.'%')
@@ -128,9 +156,17 @@ class TaskController extends Controller
     public function update(UpdateTaskRequest $request, Task $task): TaskResource
     {
         $task = DB::transaction(function () use ($request, $task): Task {
+            $task = Task::query()
+                ->whereKey($task->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
             $user = $request->user();
             $this->taskAccess->ensureManageableBy($user, $task);
             $validated = $request->validated();
+
+            if (array_key_exists('status', $validated)) {
+                $this->ensureAllowedStatusTransition($task->status, $validated['status']);
+            }
 
             $fields = ['title', 'description', 'status', 'priority', 'due_date', 'department_id'];
             $oldValues = [];
@@ -180,18 +216,27 @@ class TaskController extends Controller
 
     public function updateStatus(UpdateTaskStatusRequest $request, Task $task): TaskResource
     {
-        $task = DB::transaction(function () use ($request, $task): Task {
+        $user = $request->user();
+        $task = DB::transaction(function () use ($request, $task, $user): Task {
+            $task = Task::query()
+                ->whereKey($task->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+            $this->taskAccess->ensureViewableTo($user, $task);
+
             $oldStatus = $task->status;
             $newStatus = $request->validated('status');
+            $this->ensureAllowedStatusTransition($oldStatus, $newStatus);
+
             $task->status = $newStatus;
             $task->save();
-            $this->historyLogger->record($task, $request->user()->id, 'status_changed', $oldStatus, $newStatus);
+            $this->historyLogger->record($task, $user->id, 'status_changed', $oldStatus, $newStatus);
 
             $recipientIds = $task->taskAssignments()->pluck('user_id')->all();
             $recipientIds[] = $task->created_by;
             $this->notificationService->notifyRecipients(
                 $task,
-                $request->user()->id,
+                $user->id,
                 $recipientIds,
                 'task_status_changed',
                 'Task status changed',
@@ -204,34 +249,40 @@ class TaskController extends Controller
         return new TaskResource($task);
     }
 
-    public function destroy(Request $request, Task $task): Response|JsonResponse
+    public function destroy(Request $request, Task $task): Response
     {
-        $this->taskAccess->ensureManageableBy($request->user(), $task);
-
-        $deleted = DB::transaction(function () use ($task): bool {
-            $task = Task::query()->whereKey($task->getKey())->lockForUpdate()->firstOrFail();
-
-            if (
-                $task->taskAssignments()->exists()
-                || $task->histories()->exists()
-                || $task->notifications()->exists()
-                || $task->comments()->exists()
-                || $task->attachments()->exists()
-            ) {
-                return false;
-            }
-
+        DB::transaction(function () use ($request, $task): void {
+            $task = Task::query()
+                ->whereKey($task->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+            $this->taskAccess->ensureManageableBy($request->user(), $task);
             $task->delete();
-
-            return true;
         });
 
-        if (! $deleted) {
-            return response()->json([
-                'message' => 'The task cannot be deleted while related records exist.',
-            ], Response::HTTP_CONFLICT);
+        return response()->noContent();
+    }
+
+    private function ensureAllowedStatusTransition(string $oldStatus, string $newStatus): void
+    {
+        if ($newStatus === $oldStatus) {
+            throw ValidationException::withMessages([
+                'status' => ['The task is already in this status.'],
+            ]);
         }
 
-        return response()->noContent();
+        $allowedTransitions = [
+            'pending' => ['in_progress', 'on_hold', 'cancelled'],
+            'in_progress' => ['on_hold', 'completed', 'cancelled', 'pending'],
+            'on_hold' => ['in_progress', 'cancelled', 'pending'],
+            'completed' => ['in_progress', 'pending'],
+            'cancelled' => ['pending', 'in_progress'],
+        ];
+
+        if (! in_array($newStatus, $allowedTransitions[$oldStatus] ?? [], true)) {
+            throw ValidationException::withMessages([
+                'status' => ['This status transition is not allowed.'],
+            ]);
+        }
     }
 }
