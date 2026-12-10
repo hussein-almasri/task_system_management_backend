@@ -12,12 +12,12 @@ class TaskAttachmentResource extends JsonResource
         return [
             'id' => $this->id,
             'task_id' => $this->task_id,
-            'user_id' => $this->user_id,
+            'uploaded_by' => $this->user_id,
             'file_name' => $this->file_name,
-            'file_type' => $this->file_type,
+            'mime_type' => $this->file_type,
             'file_size' => $this->file_size,
             'created_at' => $this->created_at,
-            'uploader' => $this->whenLoaded('uploader', fn () => [
+            'uploader' => $this->whenLoaded('uploader', fn () => $this->uploader === null ? null : [
                 'id' => $this->uploader->id,
                 'name' => $this->uploader->name,
             ]),

@@ -2,12 +2,14 @@
 
 namespace Tests\Feature;
 
+use App\Http\Resources\TaskAttachmentResource;
 use App\Models\Department;
 use App\Models\Role;
 use App\Models\Task;
 use App\Models\TaskAttachment;
 use App\Models\User;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -1218,13 +1220,18 @@ class TaskManagementTest extends TestCase
         ])
             ->assertCreated()
             ->assertJsonPath('data.task_id', $task->id)
-            ->assertJsonPath('data.user_id', $admin->id)
+            ->assertJsonPath('data.uploaded_by', $admin->id)
             ->assertJsonPath('data.file_name', 'release.png')
-            ->assertJsonPath('data.file_type', 'image/png')
+            ->assertJsonPath('data.mime_type', 'image/png')
             ->assertJsonPath('data.uploader.id', $admin->id)
+            ->assertJsonPath('data.uploader.name', $admin->name)
             ->assertJsonMissingPath('data.file_path');
 
         $attachmentId = $upload->json('data.id');
+        $this->assertIsInt($upload->json('data.uploaded_by'));
+        $this->assertIsString($upload->json('data.mime_type'));
+        $this->assertArrayNotHasKey('user_id', $upload->json('data'));
+        $this->assertArrayNotHasKey('file_type', $upload->json('data'));
         $this->assertTrue($admin->taskAttachments()->whereKey($attachmentId)->exists());
         $this->assertDatabaseHas('task_attachments', [
             'id' => $attachmentId,
@@ -1240,7 +1247,11 @@ class TaskManagementTest extends TestCase
             ->assertOk()
             ->assertJsonCount(1, 'data')
             ->assertJsonMissingPath('data.0.file_path')
-            ->assertJsonPath('data.0.id', $attachmentId);
+            ->assertJsonPath('data.0.id', $attachmentId)
+            ->assertJsonPath('data.0.uploaded_by', $admin->id)
+            ->assertJsonPath('data.0.mime_type', 'image/png')
+            ->assertJsonPath('data.0.uploader.id', $admin->id)
+            ->assertJsonPath('data.0.uploader.name', $admin->name);
         $this->get('/api/tasks/'.$task->id.'/attachments/'.$attachmentId.'/download')
             ->assertOk()
             ->assertDownload('release.png');
@@ -1252,6 +1263,24 @@ class TaskManagementTest extends TestCase
         $this->get('/api/tasks/'.$task->id.'/attachments/'.$attachmentId.'/download')
             ->assertOk()
             ->assertDownload('release.png');
+    }
+
+    public function test_attachment_resource_handles_a_missing_uploader_relation(): void
+    {
+        $attachment = (new TaskAttachment)->forceFill([
+            'id' => 1,
+            'task_id' => 2,
+            'user_id' => 3,
+            'file_name' => 'orphaned.pdf',
+            'file_type' => 'application/pdf',
+            'file_size' => 100,
+        ]);
+        $attachment->setRelation('uploader', null);
+
+        $data = (new TaskAttachmentResource($attachment))->resolve(Request::create('/'));
+
+        $this->assertSame(3, $data['uploaded_by']);
+        $this->assertNull($data['uploader']);
     }
 
     public function test_attachment_access_is_restricted_and_cross_task_download_returns_404(): void
