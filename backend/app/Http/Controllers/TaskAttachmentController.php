@@ -52,10 +52,10 @@ class TaskAttachmentController extends Controller
         try {
             $attachment = DB::transaction(fn () => TaskAttachment::query()->create([
                 'task_id' => $task->id,
-                'uploaded_by' => $request->user()->id,
+                'user_id' => $request->user()->id,
                 'file_path' => $filePath,
                 'file_name' => $file->getClientOriginalName(),
-                'mime_type' => $file->getMimeType(),
+                'file_type' => $file->getMimeType(),
                 'file_size' => $file->getSize(),
             ]));
         } catch (Throwable $exception) {

@@ -131,16 +131,16 @@ class TaskManagementTest extends TestCase
         $schema->create('task_attachments', function (Blueprint $table): void {
             $table->increments('id');
             $table->unsignedInteger('task_id');
-            $table->unsignedInteger('uploaded_by');
+            $table->unsignedInteger('user_id');
             $table->string('file_path');
             $table->string('file_name');
-            $table->string('mime_type')->nullable();
+            $table->string('file_type')->nullable();
             $table->unsignedBigInteger('file_size')->default(0);
             $table->timestamp('created_at')->nullable();
             $table->index('task_id');
-            $table->index('uploaded_by');
+            $table->index('user_id');
             $table->foreign('task_id')->references('id')->on('tasks')->restrictOnDelete()->restrictOnUpdate();
-            $table->foreign('uploaded_by')->references('id')->on('users')->restrictOnDelete()->restrictOnUpdate();
+            $table->foreign('user_id')->references('id')->on('users')->restrictOnDelete()->restrictOnUpdate();
         });
 
         $schema->create('task_assignments', function (Blueprint $table): void {
@@ -230,7 +230,7 @@ class TaskManagementTest extends TestCase
         ]);
         DB::table('task_attachments')->insert([
             'task_id' => $task->id,
-            'uploaded_by' => $employee->id,
+            'user_id' => $employee->id,
             'file_path' => 'task-attachments/example.pdf',
             'file_name' => 'example.pdf',
         ]);
@@ -275,7 +275,7 @@ class TaskManagementTest extends TestCase
             }
             if ($table === 'task_attachments') {
                 $employee = $this->createUser('employee', $department, 'Attachment User', 'attachment@example.test');
-                $values['uploaded_by'] = $employee->id;
+                $values['user_id'] = $employee->id;
                 $values['file_path'] = 'task-attachments/test.pdf';
                 $values['file_name'] = 'test.pdf';
             }
@@ -1214,15 +1214,23 @@ class TaskManagementTest extends TestCase
 
         Sanctum::actingAs($admin->load('role'));
         $upload = $this->postJson('/api/tasks/'.$task->id.'/attachments', [
-            'file' => UploadedFile::fake()->create('release.pdf', 100, 'application/pdf'),
+            'file' => UploadedFile::fake()->create('release.png', 100, 'image/png'),
         ])
             ->assertCreated()
             ->assertJsonPath('data.task_id', $task->id)
-            ->assertJsonPath('data.uploaded_by', $admin->id)
-            ->assertJsonPath('data.file_name', 'release.pdf')
+            ->assertJsonPath('data.user_id', $admin->id)
+            ->assertJsonPath('data.file_name', 'release.png')
+            ->assertJsonPath('data.file_type', 'image/png')
+            ->assertJsonPath('data.uploader.id', $admin->id)
             ->assertJsonMissingPath('data.file_path');
 
         $attachmentId = $upload->json('data.id');
+        $this->assertTrue($admin->taskAttachments()->whereKey($attachmentId)->exists());
+        $this->assertDatabaseHas('task_attachments', [
+            'id' => $attachmentId,
+            'user_id' => $admin->id,
+            'file_type' => 'image/png',
+        ]);
         $storedFiles = Storage::disk('local')->allFiles('task-attachments/'.$task->id);
         $this->assertCount(1, $storedFiles);
         Storage::disk('local')->assertExists($storedFiles[0]);
@@ -1233,15 +1241,17 @@ class TaskManagementTest extends TestCase
             ->assertJsonCount(1, 'data')
             ->assertJsonMissingPath('data.0.file_path')
             ->assertJsonPath('data.0.id', $attachmentId);
-        $this->getJson('/api/tasks/'.$task->id.'/attachments/'.$attachmentId.'/download')
-            ->assertOk();
+        $this->get('/api/tasks/'.$task->id.'/attachments/'.$attachmentId.'/download')
+            ->assertOk()
+            ->assertDownload('release.png');
 
         Sanctum::actingAs($employee->load('role'));
         $this->getJson('/api/tasks/'.$task->id.'/attachments')
             ->assertOk()
             ->assertJsonCount(1, 'data');
-        $this->getJson('/api/tasks/'.$task->id.'/attachments/'.$attachmentId.'/download')
-            ->assertOk();
+        $this->get('/api/tasks/'.$task->id.'/attachments/'.$attachmentId.'/download')
+            ->assertOk()
+            ->assertDownload('release.png');
     }
 
     public function test_attachment_access_is_restricted_and_cross_task_download_returns_404(): void
@@ -1261,10 +1271,10 @@ class TaskManagementTest extends TestCase
         Storage::disk('local')->put($filePath, 'attachment');
         $attachment = TaskAttachment::query()->create([
             'task_id' => $task->id,
-            'uploaded_by' => $admin->id,
+            'user_id' => $admin->id,
             'file_path' => $filePath,
             'file_name' => 'cross.pdf',
-            'mime_type' => 'application/pdf',
+            'file_type' => 'application/pdf',
             'file_size' => 10,
         ]);
 
@@ -1274,6 +1284,8 @@ class TaskManagementTest extends TestCase
             $this->postJson('/api/tasks/'.$task->id.'/attachments', [
                 'file' => UploadedFile::fake()->create('blocked.pdf', 100, 'application/pdf'),
             ])->assertNotFound();
+            $this->getJson('/api/tasks/'.$task->id.'/attachments/'.$attachment->id.'/download')
+                ->assertNotFound();
         }
 
         Sanctum::actingAs($admin->load('role'));
@@ -1353,6 +1365,7 @@ class TaskManagementTest extends TestCase
         $this->postJson('/api/tasks/'.$task->id.'/attachments', [
             'file' => UploadedFile::fake()->create('test.pdf', 100, 'application/pdf'),
         ])->assertUnauthorized();
+        $this->getJson('/api/tasks/'.$task->id.'/attachments/1/download')->assertUnauthorized();
     }
 
     public function test_inactive_users_are_blocked_from_task_endpoints(): void

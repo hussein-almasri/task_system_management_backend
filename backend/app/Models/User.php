@@ -66,6 +66,6 @@ class User extends Authenticatable
 
     public function taskAttachments()
     {
-        return $this->hasMany(TaskAttachment::class);
+        return $this->hasMany(TaskAttachment::class, 'user_id');
     }
 }

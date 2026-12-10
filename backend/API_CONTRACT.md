@@ -108,7 +108,7 @@ Allowed transitions: `pending` → `in_progress`, `on_hold`, `cancelled`;
 
 | Method & URL | Allowed roles | Request body / query | Success response keys |
 |---|---|---|---|
-| `GET /api/tasks/{task}/attachments` | `admin`, `department_manager`, `employee`, subject to task visibility | Numeric `task` path parameter | `data[]`: `id`, `task_id`, `uploaded_by`, `file_name`, `mime_type`, `file_size`, `created_at`, `uploader` (`id`, `name`) |
+| `GET /api/tasks/{task}/attachments` | `admin`, `department_manager`, `employee`, subject to task visibility | Numeric `task` path parameter | `data[]`: `id`, `task_id`, `user_id`, `file_name`, `file_type`, `file_size`, `created_at`, `uploader` (`id`, `name`) |
 | `POST /api/tasks/{task}/attachments` | `admin`, `department_manager`, `employee`, subject to task visibility | `multipart/form-data`: `file` (required, max 10,240 KB; extensions: `pdf`, `doc`, `docx`, `xls`, `xlsx`, `csv`, `txt`, `png`, `jpg`, `jpeg`, `webp`, `zip`) | `201`, `data`: attachment fields above |
 | `GET /api/tasks/{task}/attachments/{attachment}/download` | `admin`, `department_manager`, `employee`, subject to task visibility and attachment belonging to task | Numeric `task` and `attachment` path parameters | File download response (binary; not JSON) |
 
