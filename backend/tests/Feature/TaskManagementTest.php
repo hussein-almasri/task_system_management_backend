@@ -1232,6 +1232,16 @@ class TaskManagementTest extends TestCase
         $this->assertIsString($upload->json('data.mime_type'));
         $this->assertArrayNotHasKey('user_id', $upload->json('data'));
         $this->assertArrayNotHasKey('file_type', $upload->json('data'));
+        $this->assertSame([
+            'id',
+            'task_id',
+            'uploaded_by',
+            'file_name',
+            'mime_type',
+            'file_size',
+            'created_at',
+            'uploader',
+        ], array_keys($upload->json('data')));
         $this->assertTrue($admin->taskAttachments()->whereKey($attachmentId)->exists());
         $this->assertDatabaseHas('task_attachments', [
             'id' => $attachmentId,
@@ -1243,7 +1253,7 @@ class TaskManagementTest extends TestCase
         Storage::disk('local')->assertExists($storedFiles[0]);
 
         Sanctum::actingAs($manager->load('role'));
-        $this->getJson('/api/tasks/'.$task->id.'/attachments')
+        $list = $this->getJson('/api/tasks/'.$task->id.'/attachments')
             ->assertOk()
             ->assertJsonCount(1, 'data')
             ->assertJsonMissingPath('data.0.file_path')
@@ -1252,6 +1262,14 @@ class TaskManagementTest extends TestCase
             ->assertJsonPath('data.0.mime_type', 'image/png')
             ->assertJsonPath('data.0.uploader.id', $admin->id)
             ->assertJsonPath('data.0.uploader.name', $admin->name);
+        foreach ($list->json('data') as $attachmentData) {
+            $this->assertIsInt($attachmentData['uploaded_by']);
+            $this->assertIsString($attachmentData['mime_type']);
+            $this->assertSame(['id', 'name'], array_keys($attachmentData['uploader']));
+            $this->assertArrayNotHasKey('file_path', $attachmentData);
+            $this->assertArrayNotHasKey('user_id', $attachmentData);
+            $this->assertArrayNotHasKey('file_type', $attachmentData);
+        }
         $this->get('/api/tasks/'.$task->id.'/attachments/'.$attachmentId.'/download')
             ->assertOk()
             ->assertDownload('release.png');
@@ -1263,6 +1281,40 @@ class TaskManagementTest extends TestCase
         $this->get('/api/tasks/'.$task->id.'/attachments/'.$attachmentId.'/download')
             ->assertOk()
             ->assertDownload('release.png');
+    }
+
+    public function test_image_attachment_download_returns_the_original_image_bytes_and_mime_type(): void
+    {
+        Storage::fake('local');
+
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'image-download-admin@example.test');
+        $task = $this->createTask($admin, $department, 'Image download');
+        $imageBytes = base64_decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII=',
+            true,
+        );
+        $this->assertNotFalse($imageBytes);
+        $this->assertSame('image/png', @getimagesizefromstring($imageBytes)['mime'] ?? null);
+
+        $filePath = 'task-attachments/'.$task->id.'/pixel.png';
+        Storage::disk('local')->put($filePath, $imageBytes);
+        $attachment = TaskAttachment::query()->create([
+            'task_id' => $task->id,
+            'user_id' => $admin->id,
+            'file_path' => $filePath,
+            'file_name' => 'pixel.png',
+            'file_type' => 'image/png',
+            'file_size' => strlen($imageBytes),
+        ]);
+        Sanctum::actingAs($admin->load('role'));
+
+        $download = $this->get('/api/tasks/'.$task->id.'/attachments/'.$attachment->id.'/download')
+            ->assertOk()
+            ->assertDownload('pixel.png')
+            ->assertHeader('Content-Type', 'image/png');
+
+        $this->assertSame($imageBytes, $download->streamedContent());
     }
 
     public function test_attachment_resource_handles_a_missing_uploader_relation(): void
