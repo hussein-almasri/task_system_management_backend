@@ -121,3 +121,123 @@ Users can access only their own notifications.
 | `GET /api/notifications` | `admin`, `department_manager`, `employee` | Optional query: `unread_only` (boolean; when true, only unread notifications are listed; invalid values return `422`) | `data[]`: `id`, `user_id`, `task_id`, `type`, `title`, `message`, `is_read`, `created_at`; `meta`: `unread_count` |
 | `PATCH /api/notifications/read-all` | `admin`, `department_manager`, `employee` | None | `message`, `updated_count` |
 | `PATCH /api/notifications/{notification}/read` | `admin`, `department_manager`, `employee`; notification must belong to caller | Numeric `notification` path parameter. No body. | `data`: notification fields above |
+
+## Reports
+
+`GET /api/reports` is available to active `admin`, `department_manager`, and
+`employee` users. All filters are optional and validated:
+
+| Query parameter | Accepted value |
+|---|---|
+| `from`, `to` | Inclusive calendar dates in `YYYY-MM-DD`; `from` must not be after `to` |
+| `department_id` | Existing department ID; admins may select any department, managers may select only their own, employees may not supply this filter |
+| `employee_id` | Existing employee user ID; managers may select only employees in their department, employees may select only themselves |
+| `status` | `pending`, `in_progress`, `on_hold`, `completed`, or `cancelled` |
+| `priority` | `low`, `medium`, `high`, or `urgent` |
+| `interval` | `day`, `week`, or `month`; defaults to `day` |
+
+Unknown filters and unauthorized department/employee combinations return `422`
+validation errors. Snapshot metrics apply `from`/`to` to `tasks.created_at`.
+Completion trends apply those dates to `task_history.created_at`. Without date
+filters, snapshots cover all time and the trend covers the latest 30 calendar
+days. Trend periods are zero-filled. All calendar boundaries use the application
+timezone (`UTC` in the current configuration). `overdue_as_of` is `to`, when
+provided, otherwise the current UTC calendar date. A due date is overdue only
+when it is earlier than the start of that date; completed and cancelled tasks
+are excluded. `status` and `priority` filter snapshot metrics; completion trends
+represent transition events and are not filtered by current task status. Priority,
+department, and employee filters still scope trend tasks.
+
+Admins receive company-wide summaries and department/employee breakdowns.
+Managers receive only their own department and its employees. Employees receive
+only statistics for their own currently assigned tasks; the response omits
+`department_statistics`.
+
+The success response is wrapped in `data`:
+
+```json
+{
+  "data": {
+    "filters_applied": {
+      "from": null,
+      "to": null,
+      "department_id": null,
+      "employee_id": null,
+      "status": null,
+      "priority": null,
+      "interval": "day",
+      "snapshot_range": "all_time",
+      "trend_from": "2026-11-18",
+      "trend_to": "2026-12-17",
+      "overdue_as_of": "2026-12-17",
+      "timezone": "UTC"
+    },
+    "generated_at": "2026-12-17T16:44:50+00:00",
+    "overview": {
+      "total_tasks": 42,
+      "completed_tasks": 18,
+      "pending_tasks": 10,
+      "in_progress_tasks": 8,
+      "on_hold_tasks": 3,
+      "cancelled_tasks": 3,
+      "overdue_tasks": 4
+    },
+    "status_distribution": [
+      {"status": "pending", "count": 10},
+      {"status": "in_progress", "count": 8},
+      {"status": "on_hold", "count": 3},
+      {"status": "completed", "count": 18},
+      {"status": "cancelled", "count": 3}
+    ],
+    "priority_distribution": [
+      {"priority": "low", "count": 7},
+      {"priority": "medium", "count": 16},
+      {"priority": "high", "count": 13},
+      {"priority": "urgent", "count": 6}
+    ],
+    "completion_trend": [
+      {"period": "2026-12-17", "completion_count": 2}
+    ],
+    "department_statistics": [
+      {
+        "department_id": 4,
+        "department_name": "Operations",
+        "total_tasks": 12,
+        "status_counts": {
+          "pending": 3,
+          "in_progress": 3,
+          "on_hold": 1,
+          "completed": 4,
+          "cancelled": 1
+        },
+        "overdue_tasks": 2,
+        "completion_rate": 36.36
+      }
+    ],
+    "employee_statistics": [
+      {
+        "employee_id": 12,
+        "employee_name": "Example Employee",
+        "assigned_task_count": 5,
+        "status_counts": {
+          "pending": 1,
+          "in_progress": 2,
+          "on_hold": 0,
+          "completed": 2,
+          "cancelled": 0
+        },
+        "overdue_assigned_tasks": 1,
+        "responsible_task_count": 3
+      }
+    ]
+  }
+}
+```
+
+Department completion rate is `completed_tasks / (total_tasks - cancelled_tasks) * 100`,
+rounded to two decimal places; it is `0.0` when the denominator is zero. Employee
+counts use distinct currently assigned tasks and are not historical workload or
+productivity measures. Completion trend counts recorded transitions into
+`completed` from `status_changed` scalar values or `task_updated` JSON values.
+It excludes `task_created` events and does not guarantee complete historical
+performance because history coverage depends on recorded events.

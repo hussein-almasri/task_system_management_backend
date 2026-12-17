@@ -56,18 +56,9 @@ class TaskController extends Controller
         }
 
         $filters = $request->validate($filterRules);
-        $query = Task::query()->with(['creator:id,name', 'department:id,name']);
-
-        if ($user->role->name === 'department_manager') {
-            $query
-                ->whereNotNull('department_id')
-                ->where('department_id', $user->department_id);
-        } elseif ($user->role->name === 'employee') {
-            $query
-                ->whereNotNull('department_id')
-                ->where('department_id', $user->department_id)
-                ->whereHas('taskAssignments', fn ($assignments) => $assignments->where('user_id', $user->id));
-        }
+        $query = $this->taskAccess
+            ->scopeViewableTasks(Task::query(), $user)
+            ->with(['creator:id,name', 'department:id,name']);
 
         if (array_key_exists('status', $filters)) {
             $query->where('status', $filters['status']);

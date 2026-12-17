@@ -4,6 +4,7 @@
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\DepartmentController;
 use App\Http\Controllers\NotificationController;
+use App\Http\Controllers\ReportController;
 use App\Http\Controllers\RoleController;
 use App\Http\Controllers\TaskAssignmentController;
 use App\Http\Controllers\TaskAttachmentController;
@@ -42,6 +43,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
     });
 
     Route::middleware('role:admin,department_manager,employee')->group(function () {
+        Route::get('/reports', [ReportController::class, 'index']);
         Route::get('/tasks', [TaskController::class, 'index']);
         Route::get('/tasks/{task}', [TaskController::class, 'show'])->whereNumber('task');
         Route::get('/tasks/{task}/history', [TaskController::class, 'history'])->whereNumber('task');
