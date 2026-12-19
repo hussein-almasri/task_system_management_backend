@@ -109,6 +109,7 @@ class TaskManagementTest extends TestCase
             $table->unsignedInteger('user_id');
             $table->text('comment');
             $table->timestamps();
+            $table->softDeletes();
             $table->index('task_id');
             $table->index('user_id');
             $table->foreign('task_id')->references('id')->on('tasks')->restrictOnDelete()->restrictOnUpdate();
@@ -1043,6 +1044,23 @@ class TaskManagementTest extends TestCase
             ->assertCreated()
             ->assertJsonPath('data.comment', 'Employee comment')
             ->assertJsonPath('data.user.id', $employee->id);
+    }
+
+    public function test_soft_deleted_task_comments_are_excluded_from_default_queries(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'comment-soft-delete@example.test');
+        $task = $this->createTask($admin, $department, 'Comment soft deletion');
+        $comment = $task->comments()->create([
+            'user_id' => $admin->id,
+            'comment' => 'A comment that will be soft deleted.',
+        ]);
+
+        $comment->delete();
+
+        $this->assertSoftDeleted('task_comments', ['id' => $comment->id]);
+        $this->assertSame(0, $task->comments()->count());
+        $this->assertSame(1, $task->comments()->withTrashed()->count());
     }
 
     public function test_unauthorized_users_cannot_list_or_post_task_comments(): void
