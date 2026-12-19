@@ -21,11 +21,11 @@ class DatabaseSeeder extends Seeder
             ->mapWithKeys(fn (string $name) => [$name => Role::query()->firstOrCreate(['name' => $name])]);
         $department = Department::query()->firstOrCreate(['name' => 'General']);
 
-        User::factory()->create([
+        User::query()->firstOrCreate(['email' => 'test@example.com'], [
             'name' => 'Test User',
-            'email' => 'test@example.com',
             'role_id' => $roles['admin']->id,
             'department_id' => $department->id,
+            'password' => 'password',
         ]);
     }
 }

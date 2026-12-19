@@ -12,14 +12,16 @@ return new class extends Migration
             $table->integer('id', true)->primary();
             $table->string('name')->unique();
             $table->string('description')->nullable();
-            $table->timestamps();
+            $table->timestamp('created_at')->nullable()->useCurrent();
+            $table->timestamp('updated_at')->nullable()->useCurrent()->useCurrentOnUpdate();
         });
 
         Schema::create('department', function (Blueprint $table): void {
             $table->integer('id', true)->primary();
             $table->string('name')->unique();
             $table->string('description')->nullable();
-            $table->timestamps();
+            $table->timestamp('created_at')->nullable()->useCurrent();
+            $table->timestamp('updated_at')->nullable()->useCurrent()->useCurrentOnUpdate();
         });
 
         Schema::create('users', function (Blueprint $table): void {
@@ -30,7 +32,8 @@ return new class extends Migration
             $table->string('status', 20)->default('active');
             $table->integer('role_id');
             $table->integer('department_id')->nullable();
-            $table->timestamps();
+            $table->timestamp('created_at')->nullable()->useCurrent();
+            $table->timestamp('updated_at')->nullable()->useCurrent()->useCurrentOnUpdate();
             $table->index('role_id');
             $table->index('department_id');
             $table->foreign('role_id')->references('id')->on('roles')->restrictOnDelete()->restrictOnUpdate();
@@ -46,7 +49,8 @@ return new class extends Migration
             $table->dateTime('due_date')->nullable();
             $table->integer('created_by');
             $table->integer('department_id');
-            $table->timestamps();
+            $table->timestamp('created_at')->nullable()->useCurrent();
+            $table->timestamp('updated_at')->nullable()->useCurrent()->useCurrentOnUpdate();
             $table->index('created_by');
             $table->index('department_id');
             $table->foreign('created_by')->references('id')->on('users')->restrictOnDelete()->restrictOnUpdate();
@@ -68,11 +72,11 @@ return new class extends Migration
         Schema::create('task_history', function (Blueprint $table): void {
             $table->integer('id', true)->primary();
             $table->integer('task_id');
-            $table->integer('user_id')->nullable();
-            $table->string('action');
+            $table->integer('user_id');
+            $table->string('action', 100);
             $table->text('old_value')->nullable();
             $table->text('new_value')->nullable();
-            $table->timestamp('created_at')->nullable();
+            $table->timestamp('created_at')->nullable()->useCurrent();
             $table->index('task_id');
             $table->index('user_id');
             $table->foreign('task_id')->references('id')->on('tasks')->restrictOnDelete()->restrictOnUpdate();
@@ -83,11 +87,11 @@ return new class extends Migration
             $table->integer('id', true)->primary();
             $table->integer('user_id');
             $table->integer('task_id');
-            $table->string('type');
+            $table->string('type', 50);
             $table->string('title');
             $table->text('message');
             $table->boolean('is_read')->default(false);
-            $table->timestamp('created_at')->nullable();
+            $table->timestamp('created_at')->nullable()->useCurrent();
             $table->index('user_id');
             $table->index('task_id');
             $table->foreign('user_id')->references('id')->on('users')->restrictOnDelete()->restrictOnUpdate();
@@ -99,7 +103,8 @@ return new class extends Migration
             $table->integer('task_id');
             $table->integer('user_id');
             $table->text('comment');
-            $table->timestamps();
+            $table->timestamp('created_at')->nullable()->useCurrent();
+            $table->timestamp('updated_at')->nullable()->useCurrent()->useCurrentOnUpdate();
             $table->softDeletes();
             $table->index('task_id');
             $table->index('user_id');
@@ -111,20 +116,22 @@ return new class extends Migration
             $table->integer('id', true)->primary();
             $table->integer('task_id');
             $table->integer('user_id');
-            $table->string('file_path');
+            $table->string('file_path', 500);
             $table->string('file_name');
-            $table->string('file_type')->nullable();
-            $table->unsignedBigInteger('file_size')->default(0);
-            $table->timestamp('created_at')->nullable();
+            $table->string('file_type', 100)->nullable();
+            $table->unsignedBigInteger('file_size')->nullable()->default(null);
+            $table->timestamp('created_at')->nullable()->useCurrent();
             $table->index('task_id');
             $table->index('user_id');
             $table->foreign('task_id')->references('id')->on('tasks')->restrictOnDelete()->restrictOnUpdate();
             $table->foreign('user_id')->references('id')->on('users')->restrictOnDelete()->restrictOnUpdate();
         });
 
-        \Illuminate\Support\Facades\DB::statement("ALTER TABLE tasks ADD CONSTRAINT tasks_status_check CHECK (status IN ('pending', 'in_progress', 'on_hold', 'completed', 'cancelled'))");
-        \Illuminate\Support\Facades\DB::statement("ALTER TABLE tasks ADD CONSTRAINT tasks_priority_check CHECK (priority IN ('low', 'medium', 'high', 'urgent'))");
-        \Illuminate\Support\Facades\DB::statement("ALTER TABLE roles ADD CONSTRAINT roles_name_check CHECK (name IN ('admin', 'department_manager', 'employee'))");
+        if (in_array(Schema::getConnection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            \Illuminate\Support\Facades\DB::statement("ALTER TABLE tasks ADD CONSTRAINT tasks_status_check CHECK (status IN ('pending', 'in_progress', 'on_hold', 'completed', 'cancelled'))");
+            \Illuminate\Support\Facades\DB::statement("ALTER TABLE tasks ADD CONSTRAINT tasks_priority_check CHECK (priority IN ('low', 'medium', 'high', 'urgent'))");
+            \Illuminate\Support\Facades\DB::statement("ALTER TABLE roles ADD CONSTRAINT roles_name_check CHECK (name IN ('admin', 'department_manager', 'employee'))");
+        }
     }
 
     public function down(): void

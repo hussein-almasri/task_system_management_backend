@@ -15,7 +15,7 @@ and `errors`.
 |---|---|---|---|
 | `POST /api/login` | Public | JSON: `email` (required, valid email), `password` (required string) | `message`, `token`, `user` (`id`, `name`, `email`, `role`, `department_id`) |
 | `POST /api/logout` | Any active authenticated user | None | `message` |
-| `GET /api/me` | Any active authenticated user | None | User model JSON: visible user columns (`id`, `name`, `email`, `email_verified_at`, `status`, `role_id`, `department_id`, `created_at`, `updated_at`) plus loaded `role` and `department` model objects. Password and remember token are hidden. Role/department model keys: `id`, `name`, `description`, `created_at`, `updated_at`; `department` can be `null`. No `data` wrapper. |
+| `GET /api/me` | Any active authenticated user | None | User model JSON: visible user columns (`id`, `name`, `email`, `status`, `role_id`, `department_id`, `created_at`, `updated_at`) plus loaded `role` and `department` model objects. Password is hidden. Role/department model keys: `id`, `name`, `description`, `created_at`, `updated_at`; `department` can be `null`. No `data` wrapper. |
 
 `POST /api/login` returns `403` with `message` for an inactive account. Invalid credentials
 are validation errors. The `role` value in the login response is the role name string.
