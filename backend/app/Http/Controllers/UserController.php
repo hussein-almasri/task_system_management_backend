@@ -11,6 +11,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\ValidationException;
 
 class UserController extends Controller
 {
@@ -82,6 +83,13 @@ class UserController extends Controller
     public function updateStatus(UpdateUserStatusRequest $request, User $user): UserResource
     {
         $status = $request->validated('status');
+        $admin = $request->user();
+
+        if ($status === 'inactive' && (int) $admin->id === (int) $user->id) {
+            throw ValidationException::withMessages([
+                'status' => ['You cannot deactivate your own account.'],
+            ]);
+        }
 
         DB::transaction(function () use ($user, $status): void {
             $user->status = $status;

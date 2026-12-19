@@ -266,6 +266,33 @@ class UserAndDepartmentManagementTest extends TestCase
             ->assertJsonPath('data.status', 'active');
     }
 
+    public function test_admin_cannot_deactivate_their_own_account(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'self-status-admin@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'status-employee@example.test');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->patchJson('/api/users/'.$admin->id.'/status', ['status' => 'inactive'])
+            ->assertUnprocessable()
+            ->assertJsonStructure(['message', 'errors' => ['status']])
+            ->assertJsonValidationErrors('status');
+
+        $this->assertDatabaseHas('users', [
+            'id' => $admin->id,
+            'status' => 'active',
+        ]);
+
+        $this->patchJson('/api/users/'.$employee->id.'/status', ['status' => 'inactive'])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'inactive');
+
+        $this->assertDatabaseHas('users', [
+            'id' => $employee->id,
+            'status' => 'inactive',
+        ]);
+    }
+
     public function test_deactivating_a_user_revokes_all_of_their_tokens(): void
     {
         $department = $this->createDepartment('Engineering');
