@@ -119,12 +119,13 @@ class AttachmentCleanupJob implements ShouldQueue
 
         // Verify the path is within the expected storage root
         // The expected root is storage_path('app/private') . '/task-attachments/'
+        $expectedRoot = storage_path('app/private').'/task-attachments/';
         // if realpath returns false the file doesn't exist - in that case
         // we still allow the deletion (the "missing" case is handled below).
         // If the file exists, verify it's within the expected root.
         if ($shouldDelete) {
             $resolved = realpath($filePath);
-            if ($resolved !== false && ! starts_with($resolved, $expectedRoot)) {
+            if ($resolved !== false && ! str_starts_with(str_replace('\\', '/', $resolved), str_replace('\\', '/', $expectedRoot))) {
                 $shouldDelete = false;
                 $errorMessage = 'Path is outside the expected storage root';
             }
@@ -196,6 +197,7 @@ class AttachmentCleanupJob implements ShouldQueue
                 // Success: mark as completed
                 $attachment->cleanup_status = TaskArchiveAttachment::CLEANUP_COMPLETED;
                 $attachment->cleanup_completed_at = now();
+                $attachment->cleanup_attempted_at = now();
                 $attachment->cleanup_attempts++;
                 $attachment->save();
                 Log::info("Attachment cleanup completed {$attachmentId}: {$filePath}");

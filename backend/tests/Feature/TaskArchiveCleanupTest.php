@@ -19,6 +19,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
@@ -35,6 +36,8 @@ class TaskArchiveCleanupTest extends TestCase
         ]);
         DB::purge('sqlite');
         DB::setDefaultConnection('sqlite');
+
+        Storage::fake('local');
 
         $this->createOperationalSchema();
         $this->runMigration('2026_12_19_235000_create_task_archive_tables.php');
@@ -244,9 +247,23 @@ class TaskArchiveCleanupTest extends TestCase
         // Create a pending cleanup attachment directly
         $attachment = $this->createArchiveAttachment($archive, 'task-attachments/' . $task->id . '/00000000-0000-4000-8000-000000000000.pdf', 'document.pdf');
 
+        // Create the actual file on the fake disk so the job can delete it
+        Storage::put('task-attachments/' . $task->id . '/00000000-0000-4000-8000-000000000000.pdf', 'file content');
+
+        // Also create the actual file on the real filesystem so realpath() can resolve it
+        $realFilePath = storage_path('app/private') . '/task-attachments/' . $task->id . '/00000000-0000-4000-8000-000000000000.pdf';
+        $realDir = dirname($realFilePath);
+        if (!is_dir($realDir)) {
+            mkdir($realDir, 0755, true);
+        }
+        file_put_contents($realFilePath, 'file content');
+
         // Now process the cleanup job - pass ID to handle()
+        $oldCwd = getcwd();
+        chdir(storage_path('app/private'));
         $job = new \App\Jobs\AttachmentCleanupJob($attachment->id);
         $job->handle($attachment->id);
+        chdir($oldCwd);
 
         $attachment = $archive->attachments()->sole();
         $this->assertSame(TaskArchiveAttachment::CLEANUP_COMPLETED, $attachment->cleanup_status);
@@ -658,9 +675,23 @@ class TaskArchiveCleanupTest extends TestCase
         // Create a pending cleanup attachment directly
         $attachment = $this->createArchiveAttachment($archive, 'task-attachments/' . $task->id . '/00000000-0000-4000-8000-000000000000.pdf', 'document.pdf');
 
+        // Create the actual file on the fake disk so the job can delete it
+        Storage::put('task-attachments/' . $task->id . '/00000000-0000-4000-8000-000000000000.pdf', 'file content');
+
+        // Also create the actual file on the real filesystem so realpath() can resolve it
+        $realFilePath = storage_path('app/private') . '/task-attachments/' . $task->id . '/00000000-0000-4000-8000-000000000000.pdf';
+        $realDir = dirname($realFilePath);
+        if (!is_dir($realDir)) {
+            mkdir($realDir, 0755, true);
+        }
+        file_put_contents($realFilePath, 'file content');
+
         // Process the job - pass ID to handle()
+        $oldCwd = getcwd();
+        chdir(storage_path('app/private'));
         $job = new \App\Jobs\AttachmentCleanupJob($attachment->id);
         $job->handle($attachment->id);
+        chdir($oldCwd);
 
         $attachment = $archive->attachments()->sole();
         $this->assertGreaterThan(0, $attachment->cleanup_attempts);
