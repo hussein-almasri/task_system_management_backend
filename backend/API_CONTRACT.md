@@ -2,7 +2,7 @@
 
 Base URL: `/api`. Login is limited to five attempts per minute per client IP. Unless noted otherwise, successful single-resource responses use
 `{"data": ...}` and resource collections use `{"data": [...]}`. Collection endpoints
-return all matching records in the stated order; they are not paginated.
+return all matching records in the stated order unless pagination is explicitly documented.
 
 All routes other than `POST /api/login` require a Sanctum-authenticated, active user.
 Role restrictions below refer to the authenticated user's role. Standard authentication
@@ -66,11 +66,35 @@ visibility return `404`.
 | `POST /api/tasks` | `admin` or `department_manager`. JSON: `title` (required string, max 255), `description` (required string), `status` (optional: `pending`, `in_progress`, `on_hold`, `completed`, `cancelled`), `priority` (optional: `low`, `medium`, `high`, `urgent`), `due_date` (optional nullable date), `department_id` (required existing ID for admin; optional existing ID for manager and must match their department if supplied). | `data`: task fields below, including loaded `creator` and `department`; count and assignment fields are omitted. |
 | `PUT /api/tasks/{task}` | `admin` or `department_manager`. Numeric `task` path parameter. JSON accepts any subset of `title`, `description`, `status`, `priority`, `due_date`, `department_id`; at least one is required. Constraints and enums match task creation. Managers cannot change the department. | `data`: task fields below, including loaded `creator` and `department`; count and assignment fields are omitted. |
 | `DELETE /api/tasks/{task}` | `admin` or `department_manager`. Numeric `task` path parameter. | `204` with no body when soft-deleted. The task row and related history/records remain in the database; normal task queries and route binding no longer return it. |
+| `GET /api/tasks/trash` | `admin` or `department_manager`. Optional query: `search` (LIKE match on title or description), `status`, `priority`; `department_id` may be supplied by admins only. Pagination: `page` (1 or greater), `per_page` (1–100, default 15). | Paginated `data[]`: task fields, creator and department snapshots from current relations, assignments, responsible assignee, and `deleted_at`; includes `links` and `meta`. Only soft-deleted tasks are returned. |
+| `PATCH /api/tasks/{task}/restore` | `admin` or `department_manager`; managers are limited to their department. Numeric `task` path parameter. | `data`: active task resource. A restore records a `task_restored` history event; existing assignments, comments, attachments, and history are retained. Active tasks return `422`; archived or inaccessible tasks return `404`. |
+| `DELETE /api/tasks/{task}/force` | `admin` or `department_manager`; managers are limited to their department. Numeric `task` path parameter; task must be soft-deleted. | `message` and `data` (`archive_id`, `archived_at`). The archival service is responsible for snapshotting and operational deletion. |
 
 Task resource fields: `id`, `title`, `description`, `status`, `priority`, `due_date`,
 `created_by`, `department_id`, `creator`, `department`, `created_at`, `updated_at`.
 `comments_count`, `attachments_count`, and `assignments` are included only when loaded.
 Each assignment uses the assignment keys documented under Assignments.
+
+The trash list uses the same task fields, adds `deleted_at`, and always includes
+`assignments[]` and `responsible_assignee` (or `null`). Pagination uses Laravel's
+standard `links` and `meta` objects.
+
+## Task Archives
+
+Archive endpoints are available to `admin` and `department_manager` only.
+Admins can see all archives; managers can see archives from their own department.
+Managers without a department receive an empty list. Employees receive `403`.
+Archive access is based on the saved department snapshot, not live operational
+task, user, or department records.
+
+| Method & URL | Request body / query | Success response keys |
+|---|---|---|
+| `GET /api/task-archives` | Optional `search` (LIKE match on archived title), `status`, `priority`; admins may also supply `source_department_id`. Pagination: `page` (1 or greater), `per_page` (1–100, default 15). Ordered by `archived_at` then `id`, descending. | Paginated `data[]` archive headers, with `links` and `meta`. |
+| `GET /api/task-archives/{archive}` | Numeric archive ID. Inaccessible or missing archives return `404`. | `data`: the archive header and preserved `history[]`, `assignments[]`, `comments[]`, and `attachments[]`, each returned in deterministic order. Attachment metadata includes cleanup status, but never a storage path, cleanup error, or download link. |
+
+Archive headers and details expose only snapshot fields and do not reconstruct
+data from live operational records. Detail collections preserve source IDs;
+comments deleted before archival are included with `comment_deleted_at`.
 
 ## Status
 

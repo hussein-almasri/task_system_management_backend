@@ -6,6 +6,7 @@ use App\Http\Controllers\DepartmentController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\RoleController;
+use App\Http\Controllers\TaskArchiveController;
 use App\Http\Controllers\TaskAssignmentController;
 use App\Http\Controllers\TaskAttachmentController;
 use App\Http\Controllers\TaskCommentController;
@@ -62,9 +63,14 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
     });
 
     Route::middleware('role:admin,department_manager')->group(function () {
+        Route::get('/tasks/trash', [TaskController::class, 'trash']);
+        Route::patch('/tasks/{task}/restore', [TaskController::class, 'restore'])->whereNumber('task');
+        Route::delete('/tasks/{task}/force', [TaskController::class, 'forceArchive'])->whereNumber('task');
         Route::post('/tasks', [TaskController::class, 'store']);
         Route::put('/tasks/{task}', [TaskController::class, 'update'])->whereNumber('task');
         Route::delete('/tasks/{task}', [TaskController::class, 'destroy'])->whereNumber('task');
         Route::post('/tasks/{task}/assignments', [TaskAssignmentController::class, 'store'])->whereNumber('task');
+        Route::get('/task-archives', [TaskArchiveController::class, 'index']);
+        Route::get('/task-archives/{archive}', [TaskArchiveController::class, 'show'])->whereNumber('archive');
     });
 });

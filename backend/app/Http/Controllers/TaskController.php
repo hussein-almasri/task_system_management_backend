@@ -7,10 +7,14 @@ use App\Http\Requests\UpdateTaskRequest;
 use App\Http\Requests\UpdateTaskStatusRequest;
 use App\Http\Resources\TaskHistoryResource;
 use App\Http\Resources\TaskResource;
+use App\Http\Resources\TaskTrashResource;
 use App\Models\Task;
+use App\Models\TaskArchive;
 use App\Services\NotificationService;
 use App\Services\TaskAccess;
+use App\Services\TaskArchiveService;
 use App\Services\TaskHistoryLogger;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
@@ -24,7 +28,66 @@ class TaskController extends Controller
         private readonly TaskAccess $taskAccess,
         private readonly TaskHistoryLogger $historyLogger,
         private readonly NotificationService $notificationService,
+        private readonly TaskArchiveService $archiveService,
     ) {}
+
+    public function trash(Request $request): AnonymousResourceCollection
+    {
+        $user = $request->user();
+        $filterRules = [
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'page' => ['sometimes', 'integer', 'min:1'],
+        ];
+
+        if ($request->filled('status')) {
+            $filterRules['status'] = [
+                'string',
+                Rule::in(['pending', 'in_progress', 'on_hold', 'completed', 'cancelled']),
+            ];
+        }
+
+        if ($request->filled('priority')) {
+            $filterRules['priority'] = [
+                'string',
+                Rule::in(['low', 'medium', 'high', 'urgent']),
+            ];
+        }
+
+        if ($request->filled('search')) {
+            $filterRules['search'] = ['string', 'max:255'];
+        }
+
+        if ($request->filled('department_id')) {
+            $filterRules['department_id'] = $user->role->name === 'admin'
+                ? ['integer', 'exists:department,id']
+                : ['prohibited'];
+        }
+
+        $filters = $request->validate($filterRules);
+        $query = $this->taskAccess
+            ->scopeViewableTasks(Task::withTrashed(), $user)
+            ->whereNotNull('deleted_at')
+            ->with(['creator:id,name', 'department:id,name', 'assignments.user:id,name,email']);
+
+        foreach (['status', 'priority', 'department_id'] as $field) {
+            if (array_key_exists($field, $filters)) {
+                $query->where($field, $filters[$field]);
+            }
+        }
+
+        if (array_key_exists('search', $filters)) {
+            $search = $filters['search'];
+            $query->where(function ($tasks) use ($search): void {
+                $tasks
+                    ->where('title', 'LIKE', '%'.$search.'%')
+                    ->orWhere('description', 'LIKE', '%'.$search.'%');
+            });
+        }
+
+        return TaskTrashResource::collection(
+            $query->orderBy('id')->paginate($filters['per_page'] ?? 15),
+        );
+    }
 
     public function index(Request $request): AnonymousResourceCollection
     {
@@ -252,6 +315,61 @@ class TaskController extends Controller
         });
 
         return response()->noContent();
+    }
+
+    public function restore(Request $request, int $task): TaskResource
+    {
+        $restoredTask = DB::transaction(function () use ($request, $task): Task {
+            $taskModel = Task::withTrashed()
+                ->whereKey($task)
+                ->lockForUpdate()
+                ->firstOrFail();
+            $user = $request->user();
+            $this->taskAccess->ensureManageableBy($user, $taskModel);
+
+            if (TaskArchive::query()->where('source_task_id', $taskModel->id)->exists()) {
+                abort(404);
+            }
+
+            if (! $taskModel->trashed()) {
+                throw ValidationException::withMessages([
+                    'task' => ['Only soft-deleted tasks can be restored.'],
+                ]);
+            }
+
+            $deletedAt = $taskModel->deleted_at?->toDateTimeString();
+
+            if (! $taskModel->restore()) {
+                throw ValidationException::withMessages([
+                    'task' => ['The task could not be restored.'],
+                ]);
+            }
+
+            $this->historyLogger->record(
+                $taskModel,
+                $user->id,
+                'task_restored',
+                $deletedAt,
+                'restored',
+            );
+
+            return $taskModel->load(['creator:id,name', 'department:id,name']);
+        }, 3);
+
+        return new TaskResource($restoredTask);
+    }
+
+    public function forceArchive(Request $request, int $task): JsonResponse
+    {
+        $archive = $this->archiveService->archiveDeletedTask($task, $request->user());
+
+        return response()->json([
+            'message' => 'Task archived successfully.',
+            'data' => [
+                'archive_id' => $archive->id,
+                'archived_at' => $archive->archived_at,
+            ],
+        ]);
     }
 
     private function ensureAllowedStatusTransition(string $oldStatus, string $newStatus): void
