@@ -1,0 +1,147 @@
+<?php
+
+namespace App\Observers;
+
+use App\Models\Task;
+use App\Models\TaskHistory;
+use Illuminate\Support\Facades\Auth;
+
+class TaskObserver
+{
+    /**
+     * Handle the Task "creating" event.
+     *
+     * Automatically set the completed_at to null when a task is created.
+     */
+    public function creating(Task $task): void
+    {
+        $task->completed_at = null;
+    }
+
+    /**
+     * Handle the Task "created" event.
+     *
+     * Log the task creation activity.
+     */
+    public function created(Task $task): void
+    {
+        $this->logActivity(
+            task: $task,
+            userId: Auth::id() ?? $task->created_by,
+            action: 'created',
+            oldValue: null,
+            newValue: $task->title,
+        );
+    }
+
+    /**
+     * Handle the Task "updating" event.
+     *
+     * Automatically fill completed_at when status changes to completed,
+     * and set it to null when status changes away from completed.
+     */
+    public function updating(Task $task): void
+    {
+        if ($task->isDirty('status')) {
+            if ($task->status === 'completed') {
+                $task->completed_at = now();
+            } elseif ($task->getOriginal('status') === 'completed') {
+                $task->completed_at = null;
+            }
+        }
+    }
+
+    /**
+     * Handle the Task "updated" event.
+     *
+     * Log status changes and other important updates.
+     */
+    public function updated(Task $task): void
+    {
+        // Log status change
+        if ($task->isDirty('status')) {
+            $this->logActivity(
+                task: $task,
+                userId: Auth::id() ?? $task->created_by,
+                action: 'status_changed',
+                oldValue: $task->getOriginal('status'),
+                newValue: $task->status,
+            );
+        }
+
+        // Log due_date change
+        if ($task->isDirty('due_date')) {
+            $this->logActivity(
+                task: $task,
+                userId: Auth::id() ?? $task->created_by,
+                action: 'due_date_changed',
+                oldValue: $task->getOriginal('due_date')?->format('Y-m-d') ?? null,
+                newValue: $task->due_date?->format('Y-m-d') ?? null,
+            );
+        }
+
+        // Log priority change
+        if ($task->isDirty('priority')) {
+            $this->logActivity(
+                task: $task,
+                userId: Auth::id() ?? $task->created_by,
+                action: 'priority_changed',
+                oldValue: $task->getOriginal('priority'),
+                newValue: $task->priority,
+            );
+        }
+    }
+
+    /**
+     * Handle the Task "deleted" event.
+     *
+     * Log the task soft deletion activity.
+     */
+    public function deleted(Task $task): void
+    {
+        $this->logActivity(
+            task: $task,
+            userId: Auth::id() ?? $task->created_by,
+            action: 'deleted',
+            oldValue: null,
+            newValue: $task->title,
+        );
+    }
+
+    /**
+     * Handle the Task "restored" event.
+     *
+     * Log the task restoration activity.
+     */
+    public function restored(Task $task): void
+    {
+        $this->logActivity(
+            task: $task,
+            userId: Auth::id() ?? $task->created_by,
+            action: 'restored',
+            oldValue: null,
+            newValue: $task->title,
+        );
+    }
+
+    /**
+     * Log an activity to the task_history table.
+     *
+     * @param  array{task: Task, userId: int|null, action: string, oldValue: mixed, newValue: mixed}  $parameters
+     */
+    protected function logActivity(array $parameters): void
+    {
+        TaskHistory::create([
+            'task_id' => $parameters['task']->id,
+            'user_id' => $parameters['userId'],
+            'action' => $parameters['action'],
+            'old_value' => is_scalar($parameters['oldValue']) || $parameters['oldValue'] === null
+                ? $parameters['oldValue']
+                : json_encode($parameters['oldValue']),
+            'new_value' => is_scalar($parameters['newValue']) || $parameters['newValue'] === null
+                ? $parameters['newValue']
+                : json_encode($parameters['newValue']),
+            'created_at' => now(),
+        ]);
+    }
+}

@@ -4,7 +4,10 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\Eloquent\Attributes\ObservedBy;
+use App\Observers\TaskObserver;
 
+#[ObservedBy(TaskObserver::class)]
 class Task extends Model
 {
     use SoftDeletes;
@@ -15,6 +18,7 @@ class Task extends Model
         'status',
         'priority',
         'due_date',
+        'completed_at',
         'created_by',
         'department_id',
     ];
@@ -23,6 +27,7 @@ class Task extends Model
     {
         return [
             'due_date' => 'datetime',
+            'completed_at' => 'datetime',
         ];
     }
 
