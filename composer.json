@@ -1,0 +1,26 @@
+{
+  "name": "vendor/task-management-system",
+  "type": "project",
+  "description": "Task Management System - Backend",
+  "require": {
+    "php": "^8.0",
+    "laravel/framework": "v13.43.0"
+  },
+  "config": {
+    "optimize-autoload": true,
+    "preferred-install": "dist",
+    "sort-packages": true
+  },
+  "autoload": {
+    "psr-4": {
+      "App\\": "app/",
+      "Http\\\\Controllers\\": "app/Http/Controllers/",
+      "Database\\\\Seeders\\": "database/seeders/"
+    }
+  },
+  "scripts": {
+    "post-autoload-dump": [
+      "Illuminate\\Foundation\\ComposerScripts::postAutoloadDump"
+    ]
+  }
+}
