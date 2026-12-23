@@ -39,6 +39,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('/departments', [DepartmentController::class, 'store']);
         Route::get('/departments/{department}', [DepartmentController::class, 'show'])->whereNumber('department');
         Route::put('/departments/{department}', [DepartmentController::class, 'update'])->whereNumber('department');
+        Route::delete('/departments/{department}', [DepartmentController::class, 'destroy'])->whereNumber('department');
 
         Route::get('/roles', [RoleController::class, 'index']);
     });
