@@ -52,8 +52,8 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::patch('/tasks/{task}/status', [TaskController::class, 'updateStatus'])->whereNumber('task');
         Route::get('/tasks/{task}/comments', [TaskCommentController::class, 'index'])->whereNumber('task');
         Route::post('/tasks/{task}/comments', [TaskCommentController::class, 'store'])->whereNumber('task');
-        Route::patch('/tasks/{task}/comments/{comment}', [TaskCommentController::class, 'update'])->whereNumbers(['task', 'comment']);
-        Route::delete('/tasks/{task}/comments/{comment}', [TaskCommentController::class, 'destroy'])->whereNumbers(['task', 'comment']);
+        Route::patch('/tasks/{task}/comments/{comment}', [TaskCommentController::class, 'update'])->whereNumber('task')->whereNumber('comment');
+        Route::delete('/tasks/{task}/comments/{comment}', [TaskCommentController::class, 'destroy'])->whereNumber('task')->whereNumber('comment');
         Route::get('/notifications', [NotificationController::class, 'index']);
         Route::patch('/notifications/read-all', [NotificationController::class, 'markAllAsRead']);
         Route::patch('/notifications/{notification}/read', [NotificationController::class, 'markAsRead'])->whereNumber('notification');
