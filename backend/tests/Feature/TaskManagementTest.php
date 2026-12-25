@@ -2304,4 +2304,330 @@ class TaskManagementTest extends TestCase
         $response->assertJsonPath('data.0.title', 'Own dept task');
         $response->assertJsonPath('meta.total', 1);
     }
+
+    public function test_task_list_assigned_to_returns_only_tasks_assigned_to_employee(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $employee1 = $this->createUser('employee', $department, 'Employee One', 'employee1@example.test');
+        $employee2 = $this->createUser('employee', $department, 'Employee Two', 'employee2@example.test');
+
+        $taskAssignedToEmp1 = $this->createTask($admin, $department, 'Task for emp 1');
+        $this->assignTask($taskAssignedToEmp1, $employee1);
+
+        $taskAssignedToEmp2 = $this->createTask($admin, $department, 'Task for emp 2');
+        $this->assignTask($taskAssignedToEmp2, $employee2);
+
+        $unassignedTask = $this->createTask($admin, $department, 'Unassigned task');
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?assigned_to='.$employee1->id.'&per_page=5')
+            ->assertOk();
+
+        $response->assertJsonCount(1, 'data');
+        $response->assertJsonPath('data.0.title', 'Task for emp 1');
+        $response->assertJsonPath('meta.total', 1);
+    }
+
+    public function test_task_list_assigned_to_multiple_assignments_no_duplicates(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+
+        $task = $this->createTask($admin, $department, 'Multi-assigned task');
+        $this->assignTask($task, $employee);
+        // Same user assigned twice would violate unique constraint, so assign two different users
+        $employee2 = $this->createUser('employee', $department, 'Employee Two', 'employee2@example.test');
+        $this->assignTask($task, $employee2);
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?assigned_to='.$employee->id.'&per_page=5')
+            ->assertOk();
+
+        $response->assertJsonCount(1, 'data');
+        $response->assertJsonPath('data.0.title', 'Multi-assigned task');
+        $response->assertJsonPath('meta.total', 1);
+    }
+
+    public function test_task_list_assigned_to_invalid_user_returns_422(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->getJson('/api/tasks?assigned_to=99999')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('assigned_to');
+    }
+
+    public function test_task_list_employee_cannot_filter_by_other_employee(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $employee1 = $this->createUser('employee', $department, 'Employee One', 'employee1@example.test');
+        $employee2 = $this->createUser('employee', $department, 'Employee Two', 'employee2@example.test');
+
+        $task = $this->createTask($admin, $department, 'Task');
+        $this->assignTask($task, $employee2);
+
+        // Employee 1 tries to filter by employee 2's ID
+        Sanctum::actingAs($employee1->load('role'));
+
+        $response = $this->getJson('/api/tasks?assigned_to='.$employee2->id.'&per_page=5')
+            ->assertOk();
+
+        // Employee 1 can only see their own assigned tasks (task is assigned to employee2, not employee1)
+        $response->assertJsonCount(0, 'data');
+        $response->assertJsonPath('meta.total', 0);
+    }
+
+    public function test_task_list_overdue_true_includes_past_due_pending(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-06-15 12:00:00'));
+
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $pastDuePending = $this->createTask($admin, $department, 'Past due pending');
+        $pastDuePending->due_date = Carbon::parse('2026-06-10 10:00:00');
+        $pastDuePending->status = 'pending';
+        $pastDuePending->save();
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?overdue=true&per_page=5')
+            ->assertOk();
+
+        $response->assertJsonCount(1, 'data');
+        $response->assertJsonPath('data.0.title', 'Past due pending');
+        $response->assertJsonPath('meta.total', 1);
+    }
+
+    public function test_task_list_overdue_true_excludes_completed_and_cancelled(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-06-15 12:00:00'));
+
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $pastDueCompleted = $this->createTask($admin, $department, 'Past due completed');
+        $pastDueCompleted->due_date = Carbon::parse('2026-06-10 10:00:00');
+        $pastDueCompleted->status = 'completed';
+        $pastDueCompleted->save();
+
+        $pastDueCancelled = $this->createTask($admin, $department, 'Past due cancelled');
+        $pastDueCancelled->due_date = Carbon::parse('2026-06-10 10:00:00');
+        $pastDueCancelled->status = 'cancelled';
+        $pastDueCancelled->save();
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?overdue=true&per_page=5')
+            ->assertOk();
+
+        $response->assertJsonCount(0, 'data');
+        $response->assertJsonPath('meta.total', 0);
+    }
+
+    public function test_task_list_overdue_true_excludes_today_and_future(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-06-15 12:00:00'));
+
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $todayTask = $this->createTask($admin, $department, 'Today task');
+        $todayTask->due_date = Carbon::parse('2026-06-15 09:00:00');
+        $todayTask->status = 'pending';
+        $todayTask->save();
+
+        $futureTask = $this->createTask($admin, $department, 'Future task');
+        $futureTask->due_date = Carbon::parse('2026-06-20 10:00:00');
+        $futureTask->status = 'pending';
+        $futureTask->save();
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?overdue=true&per_page=5')
+            ->assertOk();
+
+        $response->assertJsonCount(0, 'data');
+        $response->assertJsonPath('meta.total', 0);
+    }
+
+    public function test_task_list_overdue_true_excludes_null_due_date(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-06-15 12:00:00'));
+
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $nullDueTask = $this->createTask($admin, $department, 'Null due date task');
+        $nullDueTask->due_date = null;
+        $nullDueTask->status = 'pending';
+        $nullDueTask->save();
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?overdue=true&per_page=5')
+            ->assertOk();
+
+        $response->assertJsonCount(0, 'data');
+        $response->assertJsonPath('meta.total', 0);
+    }
+
+    public function test_task_list_overdue_false_includes_null_due_date(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-06-15 12:00:00'));
+
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $nullDueTask = $this->createTask($admin, $department, 'Null due date task');
+        $nullDueTask->due_date = null;
+        $nullDueTask->status = 'pending';
+        $nullDueTask->save();
+
+        $futureTask = $this->createTask($admin, $department, 'Future task');
+        $futureTask->due_date = Carbon::parse('2026-06-20 10:00:00');
+        $futureTask->status = 'pending';
+        $futureTask->save();
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?overdue=false&per_page=5')
+            ->assertOk();
+
+        $response->assertJsonCount(2, 'data');
+        $response->assertJsonPath('meta.total', 2);
+    }
+
+    public function test_task_list_overdue_false_includes_completed_and_cancelled(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-06-15 12:00:00'));
+
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $pastDueCompleted = $this->createTask($admin, $department, 'Past due completed');
+        $pastDueCompleted->due_date = Carbon::parse('2026-06-10 10:00:00');
+        $pastDueCompleted->status = 'completed';
+        $pastDueCompleted->save();
+
+        $pastDueCancelled = $this->createTask($admin, $department, 'Past due cancelled');
+        $pastDueCancelled->due_date = Carbon::parse('2026-06-10 10:00:00');
+        $pastDueCancelled->status = 'cancelled';
+        $pastDueCancelled->save();
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?overdue=false&per_page=5')
+            ->assertOk();
+
+        $response->assertJsonCount(2, 'data');
+        $response->assertJsonPath('meta.total', 2);
+    }
+
+    public function test_task_list_overdue_omitted_no_date_filter(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-06-15 12:00:00'));
+
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $pastDuePending = $this->createTask($admin, $department, 'Past due pending');
+        $pastDuePending->due_date = Carbon::parse('2026-06-10 10:00:00');
+        $pastDuePending->status = 'pending';
+        $pastDuePending->save();
+
+        $futurePending = $this->createTask($admin, $department, 'Future pending');
+        $futurePending->due_date = Carbon::parse('2026-06-20 10:00:00');
+        $futurePending->status = 'pending';
+        $futurePending->save();
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?per_page=5')
+            ->assertOk();
+
+        // No overdue filter: both tasks should be returned
+        $response->assertJsonCount(2, 'data');
+        $response->assertJsonPath('meta.total', 2);
+    }
+
+    public function test_task_list_assigned_to_overdue_combined_with_search_and_pagination(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-06-15 12:00:00'));
+
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+
+        $task1 = $this->createTask($admin, $department, 'Alpha overdue task');
+        $task1->due_date = Carbon::parse('2026-06-10 10:00:00');
+        $task1->status = 'pending';
+        $task1->save();
+        $this->assignTask($task1, $employee);
+
+        $task2 = $this->createTask($admin, $department, 'Beta future task');
+        $task2->due_date = Carbon::parse('2026-06-20 10:00:00');
+        $task2->status = 'pending';
+        $task2->save();
+        $this->assignTask($task2, $employee);
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?assigned_to='.$employee->id.'&overdue=true&search=Alpha&per_page=5')
+            ->assertOk();
+
+        $response->assertJsonCount(1, 'data');
+        $response->assertJsonPath('data.0.title', 'Alpha overdue task');
+        $response->assertJsonPath('meta.total', 1);
+    }
+
+    public function test_task_list_overdue_true_and_false_are_complementary(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-06-15 12:00:00'));
+
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $pastDuePending = $this->createTask($admin, $department, 'Past due pending');
+        $pastDuePending->due_date = Carbon::parse('2026-06-10 10:00:00');
+        $pastDuePending->status = 'pending';
+        $pastDuePending->save();
+
+        $futurePending = $this->createTask($admin, $department, 'Future pending');
+        $futurePending->due_date = Carbon::parse('2026-06-20 10:00:00');
+        $futurePending->status = 'pending';
+        $futurePending->save();
+
+        $nullDuePending = $this->createTask($admin, $department, 'Null due pending');
+        $nullDuePending->due_date = null;
+        $nullDuePending->status = 'pending';
+        $nullDuePending->save();
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $overdueCount = $this->getJson('/api/tasks?overdue=true&per_page=10')
+            ->assertOk()
+            ->json('meta.total');
+
+        $notOverdueCount = $this->getJson('/api/tasks?overdue=false&per_page=10')
+            ->assertOk()
+            ->json('meta.total');
+
+        $allCount = $this->getJson('/api/tasks?per_page=10')
+            ->assertOk()
+            ->json('meta.total');
+
+        $this->assertSame(3, $allCount);
+        $this->assertSame(1, $overdueCount);
+        $this->assertSame(2, $notOverdueCount);
+        $this->assertSame($allCount, $overdueCount + $notOverdueCount);
+    }
 }

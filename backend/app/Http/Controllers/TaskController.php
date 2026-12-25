@@ -124,7 +124,7 @@ class TaskController extends Controller
         }
 
         if ($request->filled('overdue')) {
-            $filterRules['overdue'] = ['required', 'boolean'];
+            $filterRules['overdue'] = ['required', 'string', Rule::in(['true', 'false', '1', '0', 1, 0, true, false])];
         }
 
         $filters = $request->validate($filterRules);
@@ -151,15 +151,19 @@ class TaskController extends Controller
         if (array_key_exists('overdue', $filters)) {
             $today = now()->startOfDay();
             $nonOverdueStatuses = ['completed', 'cancelled'];
+            $isOverdue = filter_var($filters['overdue'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
 
-            if ($filters['overdue'] === true) {
-                // Overdue: due_date before today AND status not completed/cancelled
+            if ($isOverdue === true) {
+                // Overdue: due_date before today AND status not completed/cancelled.
+                // Null due dates are not overdue (NULL comparison is not true).
                 $query->where('due_date', '<', $today)
                     ->whereNotIn('status', $nonOverdueStatuses);
             } else {
-                // Not overdue: due_date >= today OR status is completed/cancelled
+                // Not overdue: due_date is null, or due_date >= today,
+                // or status is completed/cancelled.
                 $query->where(function ($q) use ($today, $nonOverdueStatuses) {
-                    $q->where('due_date', '>=', $today)
+                    $q->whereNull('due_date')
+                        ->orWhere('due_date', '>=', $today)
                         ->orWhereIn('status', $nonOverdueStatuses);
                 });
             }
