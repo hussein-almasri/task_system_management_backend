@@ -82,6 +82,7 @@ class TaskArchiveCleanupTest extends TestCase
             $t->string('status', 20)->default('pending');
             $t->string('priority', 20)->default('medium');
             $t->dateTime('due_date')->nullable();
+            $t->timestamp('completed_at')->nullable();
             $t->unsignedInteger('created_by');
             $t->unsignedInteger('department_id');
             $t->timestamps();

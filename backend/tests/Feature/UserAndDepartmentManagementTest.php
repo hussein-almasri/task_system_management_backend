@@ -67,6 +67,22 @@ class UserAndDepartmentManagementTest extends TestCase
             $table->timestamps();
         });
 
+        $schema->create('tasks', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->string('title');
+            $table->text('description');
+            $table->string('status', 20)->default('pending');
+            $table->string('priority', 20)->default('medium');
+            $table->dateTime('due_date')->nullable();
+            $table->timestamp('completed_at')->nullable();
+            $table->unsignedInteger('created_by');
+            $table->unsignedInteger('department_id');
+            $table->timestamps();
+            $table->softDeletes();
+            $table->foreign('created_by')->references('id')->on('users')->restrictOnDelete()->restrictOnUpdate();
+            $table->foreign('department_id')->references('id')->on('department')->restrictOnDelete()->restrictOnUpdate();
+        });
+
         Route::middleware(['auth:sanctum', 'role:admin'])
             ->get('/_test/role-protected', fn () => response()->json(['authorized' => true]));
     }

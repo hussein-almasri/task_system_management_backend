@@ -163,6 +163,72 @@ class TaskAssignmentController extends Controller
         return TaskAssignmentResource::collection($assignments);
     }
 
+    public function destroy(Request $request, Task $task, User $user): AnonymousResourceCollection
+    {
+        $actor = $request->user();
+
+        if ($actor->status !== 'active') {
+            abort(403, 'Your account is inactive.');
+        }
+
+        if (! in_array($actor->role?->name, ['admin', 'department_manager'], true)) {
+            abort(403, 'You do not have permission to manage task assignments.');
+        }
+
+        $this->taskAccess->ensureManageableBy($actor, $task);
+
+        $assignment = $task->taskAssignments()
+            ->where('user_id', $user->id)
+            ->first();
+
+        if ($assignment === null) {
+            abort(404, 'The specified user is not assigned to this task.');
+        }
+
+        $assignments = DB::transaction(function () use ($task, $user, $assignment, $actor): Collection {
+            $wasResponsible = (bool) $assignment->is_responsible;
+
+            $remainingResponsibleCount = $task->taskAssignments()
+                ->where('is_responsible', true)
+                ->where('user_id', '!=', $user->id)
+                ->count();
+
+            if ($wasResponsible && $remainingResponsibleCount === 0) {
+                throw ValidationException::withMessages([
+                    'user' => ['Cannot remove the only responsible assignee. Assign another responsible user first.'],
+                ]);
+            }
+
+            $assignment->delete();
+
+            $this->historyLogger->record(
+                $task,
+                $actor->id,
+                'employee_removed',
+                [
+                    'user_id' => $user->id,
+                    'name' => $user->name,
+                    'email' => $user->email,
+                    'is_responsible' => $wasResponsible,
+                ],
+                null,
+            );
+
+            $this->notificationService->notifyRecipients(
+                $task,
+                $actor->id,
+                [$task->created_by],
+                'task_assignment_removed',
+                'Task assignment removed',
+                'You have been removed from '.$task->title.'.',
+            );
+
+            return $this->assignedEmployees($task);
+        });
+
+        return TaskAssignmentResource::collection($assignments);
+    }
+
     private function assignedEmployees(Task $task): Collection
     {
         return $task->taskAssignments()

@@ -79,6 +79,7 @@ class TaskManagementTest extends TestCase
             $table->string('status', 20)->default('pending');
             $table->string('priority', 20)->default('medium');
             $table->dateTime('due_date')->nullable();
+            $table->timestamp('completed_at')->nullable();
             $table->unsignedInteger('created_by');
             $table->unsignedInteger('department_id');
             $table->timestamps();
@@ -326,7 +327,7 @@ class TaskManagementTest extends TestCase
         $this->assertSoftDeleted('tasks', ['id' => $taskId]);
         $this->assertDatabaseHas('task_history', [
             'task_id' => $taskId,
-            'action' => 'task_created',
+            'action' => 'created',
             'user_id' => $admin->id,
         ]);
         $this->getJson('/api/tasks/'.$taskId)->assertNotFound();
@@ -847,7 +848,7 @@ class TaskManagementTest extends TestCase
         $this->assertDatabaseHas('task_history', [
             'task_id' => $taskId,
             'user_id' => $admin->id,
-            'action' => 'task_created',
+            'action' => 'created',
         ]);
 
         $this->putJson('/api/tasks/'.$taskId, [
@@ -897,7 +898,7 @@ class TaskManagementTest extends TestCase
 
         $this->getJson('/api/tasks/'.$task->id.'/history')
             ->assertOk()
-            ->assertJsonCount(2, 'data')
+            ->assertJsonCount(3, 'data')
             ->assertJsonPath('data.0.id', $latestId)
             ->assertJsonPath('data.0.task_id', $task->id)
             ->assertJsonPath('data.0.user_id', $manager->id)
@@ -1581,5 +1582,238 @@ class TaskManagementTest extends TestCase
             'user_id' => $user->id,
             'is_responsible' => false,
         ]);
+    }
+
+    public function test_task_updated_records_title_change(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $task = $this->createTask($admin, $department, 'Original title');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->putJson('/api/tasks/'.$task->id, ['title' => 'New title'])
+            ->assertOk();
+
+        $record = DB::table('task_history')
+            ->where('task_id', $task->id)
+            ->where('action', 'task_updated')
+            ->first();
+
+        $this->assertNotNull($record);
+        $this->assertSame($admin->id, $record->user_id);
+        $this->assertJsonStringEqualsJsonString(json_encode(['title' => 'Original title']), $record->old_value);
+        $this->assertJsonStringEqualsJsonString(json_encode(['title' => 'New title']), $record->new_value);
+    }
+
+    public function test_task_updated_records_description_change(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $task = $this->createTask($admin, $department, 'Task');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->putJson('/api/tasks/'.$task->id, ['description' => 'New description'])
+            ->assertOk();
+
+        $record = DB::table('task_history')
+            ->where('task_id', $task->id)
+            ->where('action', 'task_updated')
+            ->first();
+
+        $this->assertNotNull($record);
+        $this->assertSame($admin->id, $record->user_id);
+        $this->assertJsonStringEqualsJsonString(json_encode(['description' => 'Task description.']), $record->old_value);
+        $this->assertJsonStringEqualsJsonString(json_encode(['description' => 'New description']), $record->new_value);
+    }
+
+    public function test_task_updated_records_department_change(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $otherDepartment = $this->createDepartment('Finance');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $task = $this->createTask($admin, $department, 'Task');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->putJson('/api/tasks/'.$task->id, ['department_id' => $otherDepartment->id])
+            ->assertOk();
+
+        $record = DB::table('task_history')
+            ->where('task_id', $task->id)
+            ->where('action', 'task_updated')
+            ->first();
+
+        $this->assertNotNull($record);
+        $this->assertSame($admin->id, $record->user_id);
+        $this->assertJsonStringEqualsJsonString(json_encode(['department_id' => $department->id]), $record->old_value);
+        $this->assertJsonStringEqualsJsonString(json_encode(['department_id' => $otherDepartment->id]), $record->new_value);
+    }
+
+    public function test_task_updated_records_multiple_fields_together(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $otherDepartment = $this->createDepartment('Finance');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $task = $this->createTask($admin, $department, 'Original title');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->putJson('/api/tasks/'.$task->id, [
+            'title' => 'New title',
+            'description' => 'New description',
+            'department_id' => $otherDepartment->id,
+        ])->assertOk();
+
+        $record = DB::table('task_history')
+            ->where('task_id', $task->id)
+            ->where('action', 'task_updated')
+            ->first();
+
+        $this->assertNotNull($record);
+        $this->assertSame($admin->id, $record->user_id);
+        $oldValues = json_decode($record->old_value, true);
+        $newValues = json_decode($record->new_value, true);
+        $this->assertSame('Original title', $oldValues['title']);
+        $this->assertSame('Task description.', $oldValues['description']);
+        $this->assertSame($department->id, $oldValues['department_id']);
+        $this->assertSame('New title', $newValues['title']);
+        $this->assertSame('New description', $newValues['description']);
+        $this->assertSame($otherDepartment->id, $newValues['department_id']);
+    }
+
+    public function test_task_updated_not_recorded_for_status_only_change(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $task = $this->createTask($admin, $department, 'Task');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->patchJson('/api/tasks/'.$task->id.'/status', ['status' => 'in_progress'])
+            ->assertOk();
+
+        $record = DB::table('task_history')
+            ->where('task_id', $task->id)
+            ->where('action', 'task_updated')
+            ->first();
+
+        $this->assertNull($record);
+
+        $this->assertDatabaseHas('task_history', [
+            'task_id' => $task->id,
+            'action' => 'status_changed',
+        ]);
+    }
+
+    public function test_task_updated_not_recorded_for_priority_only_change(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $task = $this->createTask($admin, $department, 'Task');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->putJson('/api/tasks/'.$task->id, ['priority' => 'high'])
+            ->assertOk();
+
+        $record = DB::table('task_history')
+            ->where('task_id', $task->id)
+            ->where('action', 'task_updated')
+            ->first();
+
+        $this->assertNull($record);
+
+        $this->assertDatabaseHas('task_history', [
+            'task_id' => $task->id,
+            'action' => 'priority_changed',
+        ]);
+    }
+
+    public function test_task_updated_not_recorded_for_due_date_only_change(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $task = $this->createTask($admin, $department, 'Task');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->putJson('/api/tasks/'.$task->id, ['due_date' => '2026-04-15'])
+            ->assertOk();
+
+        $record = DB::table('task_history')
+            ->where('task_id', $task->id)
+            ->where('action', 'task_updated')
+            ->first();
+
+        $this->assertNull($record);
+
+        $this->assertDatabaseHas('task_history', [
+            'task_id' => $task->id,
+            'action' => 'due_date_changed',
+        ]);
+    }
+
+    public function test_task_updated_and_status_changed_together(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $task = $this->createTask($admin, $department, 'Original title');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->putJson('/api/tasks/'.$task->id, [
+            'title' => 'New title',
+            'status' => 'in_progress',
+        ])->assertOk();
+
+        $this->assertDatabaseHas('task_history', [
+            'task_id' => $task->id,
+            'action' => 'task_updated',
+        ]);
+
+        $this->assertDatabaseHas('task_history', [
+            'task_id' => $task->id,
+            'action' => 'status_changed',
+        ]);
+
+        $this->assertSame(3, DB::table('task_history')->where('task_id', $task->id)->count());
+    }
+
+    public function test_no_history_record_for_no_op_update(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $task = $this->createTask($admin, $department, 'Task');
+        $task->status = 'pending';
+        $task->priority = 'medium';
+        $task->save();
+        Sanctum::actingAs($admin->load('role'));
+
+        $countBefore = DB::table('task_history')->where('task_id', $task->id)->count();
+
+        $this->putJson('/api/tasks/'.$task->id, [
+            'title' => $task->title,
+            'description' => $task->description,
+            'department_id' => $task->department_id,
+        ])->assertOk();
+
+        $countAfter = DB::table('task_history')->where('task_id', $task->id)->count();
+        $this->assertSame($countBefore, $countAfter);
+    }
+
+    public function test_single_update_produces_single_task_updated_record(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $otherDepartment = $this->createDepartment('Finance');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $task = $this->createTask($admin, $department, 'Original title');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->putJson('/api/tasks/'.$task->id, [
+            'title' => 'New title',
+            'description' => 'New description',
+            'department_id' => $otherDepartment->id,
+        ])->assertOk();
+
+        $count = DB::table('task_history')
+            ->where('task_id', $task->id)
+            ->where('action', 'task_updated')
+            ->count();
+
+        $this->assertSame(1, $count);
     }
 }

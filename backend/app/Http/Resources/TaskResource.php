@@ -16,6 +16,7 @@ class TaskResource extends JsonResource
             'status' => $this->status,
             'priority' => $this->priority,
             'due_date' => $this->due_date,
+            'completed_at' => $this->completed_at,
             'created_by' => $this->created_by,
             'department_id' => $this->department_id,
             'creator' => $this->whenLoaded('creator', fn () => [

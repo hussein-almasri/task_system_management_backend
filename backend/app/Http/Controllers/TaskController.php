@@ -13,7 +13,6 @@ use App\Models\TaskArchive;
 use App\Services\NotificationService;
 use App\Services\TaskAccess;
 use App\Services\TaskArchiveService;
-use App\Services\TaskHistoryLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -26,7 +25,6 @@ class TaskController extends Controller
 {
     public function __construct(
         private readonly TaskAccess $taskAccess,
-        private readonly TaskHistoryLogger $historyLogger,
         private readonly NotificationService $notificationService,
         private readonly TaskArchiveService $archiveService,
     ) {}
@@ -167,18 +165,6 @@ class TaskController extends Controller
             }
 
             $task->save();
-            $this->historyLogger->record(
-                $task,
-                $user->id,
-                'task_created',
-                null,
-                [
-                    'title' => $task->title,
-                    'status' => $task->status,
-                    'priority' => $task->priority,
-                    'department_id' => $task->department_id,
-                ],
-            );
 
             return $task->refresh()->load(['creator:id,name', 'department:id,name']);
         });
@@ -222,14 +208,6 @@ class TaskController extends Controller
                 $this->ensureAllowedStatusTransition($task->status, $validated['status']);
             }
 
-            $fields = ['title', 'description', 'status', 'priority', 'due_date', 'department_id'];
-            $oldValues = [];
-            foreach ($fields as $field) {
-                if (array_key_exists($field, $validated) || ($field === 'department_id' && $user->role->name === 'admin')) {
-                    $oldValues[$field] = $task->{$field};
-                }
-            }
-
             foreach (['title', 'description', 'status', 'priority', 'due_date'] as $field) {
                 if (array_key_exists($field, $validated)) {
                     $task->{$field} = $validated[$field];
@@ -240,27 +218,7 @@ class TaskController extends Controller
                 $task->department_id = (int) $validated['department_id'];
             }
 
-            $changed = [];
-            foreach ($fields as $field) {
-                if (array_key_exists($field, $oldValues) && $task->isDirty($field)) {
-                    $changed[$field] = [
-                        'old' => $oldValues[$field],
-                        'new' => $task->{$field},
-                    ];
-                }
-            }
-
             $task->save();
-
-            if ($changed !== []) {
-                $oldValue = [];
-                $newValue = [];
-                foreach ($changed as $field => $values) {
-                    $oldValue[$field] = $values['old'];
-                    $newValue[$field] = $values['new'];
-                }
-                $this->historyLogger->record($task, $user->id, 'task_updated', $oldValue, $newValue);
-            }
 
             return $task->load(['creator:id,name', 'department:id,name']);
         });
@@ -284,7 +242,6 @@ class TaskController extends Controller
 
             $task->status = $newStatus;
             $task->save();
-            $this->historyLogger->record($task, $user->id, 'status_changed', $oldStatus, $newStatus);
 
             $recipientIds = $task->taskAssignments()->pluck('user_id')->all();
             $recipientIds[] = $task->created_by;
@@ -344,14 +301,6 @@ class TaskController extends Controller
                     'task' => ['The task could not be restored.'],
                 ]);
             }
-
-            $this->historyLogger->record(
-                $taskModel,
-                $user->id,
-                'task_restored',
-                $deletedAt,
-                'restored',
-            );
 
             return $taskModel->load(['creator:id,name', 'department:id,name']);
         }, 3);

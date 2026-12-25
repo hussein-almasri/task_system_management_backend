@@ -2,6 +2,7 @@
 <?php
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\DepartmentController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\ReportController;
@@ -42,6 +43,8 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::delete('/departments/{department}', [DepartmentController::class, 'destroy'])->whereNumber('department');
 
         Route::get('/roles', [RoleController::class, 'index']);
+
+        Route::get('/dashboard/recent-activities', [DashboardController::class, 'recentActivities']);
     });
 
     Route::middleware('role:admin,department_manager,employee')->group(function () {
@@ -73,6 +76,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::put('/tasks/{task}', [TaskController::class, 'update'])->whereNumber('task');
         Route::delete('/tasks/{task}', [TaskController::class, 'destroy'])->whereNumber('task');
         Route::post('/tasks/{task}/assignments', [TaskAssignmentController::class, 'store'])->whereNumber('task');
+        Route::delete('/tasks/{task}/assignments/{user}', [TaskAssignmentController::class, 'destroy'])->whereNumber('task')->whereNumber('user');
         Route::get('/task-archives', [TaskArchiveController::class, 'index']);
         Route::get('/task-archives/{archive}', [TaskArchiveController::class, 'show'])->whereNumber('archive');
     });

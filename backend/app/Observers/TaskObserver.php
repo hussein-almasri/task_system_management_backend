@@ -90,6 +90,26 @@ class TaskObserver
                 newValue: $task->priority,
             );
         }
+
+        // Log general task updates (title, description, department_id)
+        $oldValues = [];
+        $newValues = [];
+        foreach (['title', 'description', 'department_id'] as $field) {
+            if ($task->isDirty($field)) {
+                $oldValues[$field] = $task->getOriginal($field);
+                $newValues[$field] = $task->{$field};
+            }
+        }
+
+        if (! empty($oldValues)) {
+            $this->logActivity(
+                task: $task,
+                userId: Auth::id() ?? $task->created_by,
+                action: 'task_updated',
+                oldValue: $oldValues,
+                newValue: $newValues,
+            );
+        }
     }
 
     /**
@@ -129,18 +149,18 @@ class TaskObserver
      *
      * @param  array{task: Task, userId: int|null, action: string, oldValue: mixed, newValue: mixed}  $parameters
      */
-    protected function logActivity(array $parameters): void
+    protected function logActivity(Task $task, int $userId, string $action, mixed $oldValue = null, mixed $newValue = null): void
     {
         TaskHistory::create([
-            'task_id' => $parameters['task']->id,
-            'user_id' => $parameters['userId'],
-            'action' => $parameters['action'],
-            'old_value' => is_scalar($parameters['oldValue']) || $parameters['oldValue'] === null
-                ? $parameters['oldValue']
-                : json_encode($parameters['oldValue']),
-            'new_value' => is_scalar($parameters['newValue']) || $parameters['newValue'] === null
-                ? $parameters['newValue']
-                : json_encode($parameters['newValue']),
+            'task_id' => $task->id,
+            'user_id' => $userId,
+            'action' => $action,
+            'old_value' => is_scalar($oldValue) || $oldValue === null
+                ? $oldValue
+                : json_encode($oldValue),
+            'new_value' => is_scalar($newValue) || $newValue === null
+                ? $newValue
+                : json_encode($newValue),
             'created_at' => now(),
         ]);
     }

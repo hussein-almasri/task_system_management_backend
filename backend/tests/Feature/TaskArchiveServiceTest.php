@@ -490,6 +490,7 @@ class TaskArchiveServiceTest extends TestCase
             $table->string('status', 20)->default('pending');
             $table->string('priority', 20)->default('medium');
             $table->dateTime('due_date')->nullable();
+            $table->timestamp('completed_at')->nullable();
             $table->unsignedInteger('created_by');
             $table->unsignedInteger('department_id');
             $table->timestamps();
