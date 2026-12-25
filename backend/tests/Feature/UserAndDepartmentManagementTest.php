@@ -149,6 +149,153 @@ class UserAndDepartmentManagementTest extends TestCase
         $this->withToken($token)->getJson('/api/me')->assertUnauthorized();
     }
 
+    public function test_logout_revokes_only_current_device_token(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $user = $this->createUser('employee', $department, 'Employee', 'logout-device@example.test');
+
+        $tokenA = $user->createToken('device-a')->plainTextToken;
+        $tokenB = $user->createToken('device-b')->plainTextToken;
+
+        $this->assertSame(2, $user->tokens()->count());
+
+        // Authenticate with token A and logout
+        $this->withToken($tokenA)
+            ->postJson('/api/logout')
+            ->assertOk()
+            ->assertJsonPath('message', 'Logout successful.');
+
+        // Token A should be revoked
+        app('auth')->forgetGuards();
+        $this->withToken($tokenA)->getJson('/api/me')->assertUnauthorized();
+
+        // Token B should still be valid
+        $this->withToken($tokenB)->getJson('/api/me')
+            ->assertOk()
+            ->assertJsonPath('id', $user->id);
+    }
+
+    public function test_token_created_by_login_has_expiration(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $user = $this->createUser('employee', $department, 'Employee', 'expiration@example.test');
+
+        $response = $this->postJson('/api/login', [
+            'email' => $user->email,
+            'password' => 'fixture-password',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonStructure(['token', 'user' => ['id', 'name', 'email', 'role', 'department_id']]);
+
+        $user->refresh();
+        $token = $user->tokens()->latest()->first();
+        $this->assertNotNull($token);
+        $this->assertNotNull($token->created_at);
+        // Token should have no explicit expires_at (relying on global expiration)
+        $this->assertNull($token->expires_at);
+    }
+
+    public function test_expired_token_returns_401(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $user = $this->createUser('employee', $department, 'Employee', 'expired-token@example.test');
+
+        // Create a token with created_at older than the 30-day expiration window
+        $newAccessToken = $user->createToken('expired-device');
+        $newAccessToken->accessToken->created_at = now()->subMinutes(43201); // 1 minute past 30 days
+        $newAccessToken->accessToken->save();
+
+        $this->withToken($newAccessToken->plainTextToken)
+            ->getJson('/api/me')
+            ->assertUnauthorized();
+    }
+
+    public function test_token_prefix_is_applied_to_generated_tokens(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $user = $this->createUser('employee', $department, 'Employee', 'prefix@example.test');
+
+        $newAccessToken = $user->createToken('prefix-device');
+
+        // The plain text token format is {id}|{prefix}{random}{crc}
+        // The portion after the first | should start with the configured prefix
+        $plainTextToken = $newAccessToken->plainTextToken;
+        $parts = explode('|', $plainTextToken, 2);
+        $this->assertSame(2, count($parts));
+        $this->assertStringStartsWith('sanctum-', $parts[1]);
+    }
+
+    public function test_valid_token_works_within_30_day_window(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $user = $this->createUser('employee', $department, 'Employee', 'valid-token@example.test');
+
+        // Create a token 29 days ago (within the 30-day window)
+        $token = $user->createToken('recent-device');
+        $token->accessToken->created_at = now()->subMinutes(43199);
+        $token->accessToken->save();
+
+        $this->withToken($token->plainTextToken)
+            ->getJson('/api/me')
+            ->assertOk()
+            ->assertJsonPath('id', $user->id);
+    }
+
+    public function test_token_with_explicit_expires_at_in_past_is_rejected(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $user = $this->createUser('employee', $department, 'Employee', 'explicit-expired@example.test');
+
+        $token = $user->createToken('explicit-expired');
+        $token->accessToken->expires_at = now()->subHour();
+        $token->accessToken->save();
+
+        $this->withToken($token->plainTextToken)
+            ->getJson('/api/me')
+            ->assertUnauthorized();
+    }
+
+    public function test_inactive_user_cannot_use_token(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $user = $this->createUser('employee', $department, 'Employee', 'inactive-token@example.test');
+        $user->status = 'inactive';
+        $user->save();
+
+        $token = $user->createToken('inactive-device');
+
+        $this->withToken($token->plainTextToken)
+            ->getJson('/api/me')
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Your account is inactive.');
+    }
+
+    public function test_authenticated_api_rate_limiting_returns_429(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $user = $this->createUser('employee', $department, 'Employee', 'rate-limit@example.test');
+        $token = $user->createToken('rate-limit-device')->plainTextToken;
+
+        // The auth.api limiter allows 120 requests per minute per user.
+        // Send 120 requests that should pass, then the 121st should be 429.
+        for ($i = 0; $i < 119; $i++) {
+            $this->withToken($token)
+                ->getJson('/api/me')
+                ->assertOk();
+        }
+
+        // The 120th request should still pass
+        $this->withToken($token)
+            ->getJson('/api/me')
+            ->assertOk();
+
+        // The 121st request should be rate limited
+        $this->withToken($token)
+            ->getJson('/api/me')
+            ->assertStatus(429);
+    }
+
     public function test_authenticated_user_can_fetch_me_with_role_and_department(): void
     {
         $department = $this->createDepartment('Engineering');

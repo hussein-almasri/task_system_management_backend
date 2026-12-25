@@ -2,6 +2,9 @@
 
 namespace App\Providers;
 
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -19,6 +22,24 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        RateLimiter::for('auth.api', function (Request $request) {
+            return Limit::perMinute(120)->by($request->user()->id ?? $request->ip());
+        });
+
+        $this->scheduleSanctumPruning();
+    }
+
+    /**
+     * Schedule Sanctum expired-token pruning.
+     */
+    protected function scheduleSanctumPruning(): void
+    {
+        $this->app->booted(function () {
+            $schedule = $this->app->make(\Illuminate\Console\Scheduling\Schedule::class);
+
+            $schedule->command('sanctum:prune-expired --hours=24')
+                ->daily()
+                ->withoutOverlapping();
+        });
     }
 }
