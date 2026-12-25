@@ -50,6 +50,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
     Route::middleware('role:admin,department_manager,employee')->group(function () {
         Route::get('/reports', [ReportController::class, 'index']);
         Route::get('/tasks', [TaskController::class, 'index']);
+        Route::get('/tasks/upcoming', [TaskController::class, 'upcoming']);
         Route::get('/tasks/{task}', [TaskController::class, 'show'])->whereNumber('task');
         Route::get('/tasks/{task}/history', [TaskController::class, 'history'])->whereNumber('task');
         Route::get('/tasks/{task}/assignments', [TaskAssignmentController::class, 'index'])->whereNumber('task');

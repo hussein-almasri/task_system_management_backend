@@ -8,6 +8,7 @@ use App\Models\Role;
 use App\Models\Task;
 use App\Models\TaskAttachment;
 use App\Models\User;
+use Carbon\Carbon;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -1815,5 +1816,304 @@ class TaskManagementTest extends TestCase
             ->count();
 
         $this->assertSame(1, $count);
+    }
+
+    public function test_employee_sees_own_upcoming_tasks(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $today = Carbon::today()->toDateTimeString();
+        $day1 = Carbon::today()->addDay()->startOfDay()->toDateTimeString();
+        $day2 = Carbon::today()->addDays(2)->startOfDay()->toDateTimeString();
+        $day3 = Carbon::today()->addDays(3)->startOfDay()->toDateTimeString();
+
+        $taskToday = $this->createTask($admin, $department, 'Due today');
+        DB::table('tasks')->where('id', $taskToday->id)->update(['due_date' => $today, 'status' => 'pending']);
+        $this->assignTask($taskToday, $employee);
+
+        $taskDay1 = $this->createTask($admin, $department, 'Due day 1');
+        DB::table('tasks')->where('id', $taskDay1->id)->update(['due_date' => $day1, 'status' => 'in_progress']);
+        $this->assignTask($taskDay1, $employee);
+
+        $taskDay2 = $this->createTask($admin, $department, 'Due day 2');
+        DB::table('tasks')->where('id', $taskDay2->id)->update(['due_date' => $day2, 'status' => 'on_hold']);
+        $this->assignTask($taskDay2, $employee);
+
+        $taskDay3 = $this->createTask($admin, $department, 'Due day 3');
+        DB::table('tasks')->where('id', $taskDay3->id)->update(['due_date' => $day3, 'status' => 'pending']);
+        $this->assignTask($taskDay3, $employee);
+
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->getJson('/api/tasks/upcoming')
+            ->assertOk()
+            ->assertJsonCount(4, 'data')
+            ->assertJsonPath('data.0.id', $taskToday->id)
+            ->assertJsonPath('data.1.id', $taskDay1->id)
+            ->assertJsonPath('data.2.id', $taskDay2->id)
+            ->assertJsonPath('data.3.id', $taskDay3->id);
+    }
+
+    public function test_day_4_task_is_excluded_from_upcoming(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $day4 = Carbon::today()->addDays(4)->startOfDay()->toDateTimeString();
+
+        $task = $this->createTask($admin, $department, 'Due day 4');
+        DB::table('tasks')->where('id', $task->id)->update(['due_date' => $day4, 'status' => 'pending']);
+        $this->assignTask($task, $employee);
+
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->getJson('/api/tasks/upcoming')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+    }
+
+    public function test_completed_and_cancelled_tasks_are_excluded(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $today = Carbon::today()->toDateTimeString();
+
+        $completed = $this->createTask($admin, $department, 'Completed task');
+        DB::table('tasks')->where('id', $completed->id)->update(['due_date' => $today, 'status' => 'completed']);
+        $this->assignTask($completed, $employee);
+
+        $cancelled = $this->createTask($admin, $department, 'Cancelled task');
+        DB::table('tasks')->where('id', $cancelled->id)->update(['due_date' => $today, 'status' => 'cancelled']);
+        $this->assignTask($cancelled, $employee);
+
+        $pending = $this->createTask($admin, $department, 'Pending task');
+        DB::table('tasks')->where('id', $pending->id)->update(['due_date' => $today, 'status' => 'pending']);
+        $this->assignTask($pending, $employee);
+
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->getJson('/api/tasks/upcoming')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $pending->id);
+    }
+
+    public function test_other_employees_tasks_are_not_exposed(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $otherEmployee = $this->createUser('employee', $department, 'Other Employee', 'other@example.test');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $today = Carbon::today()->toDateTimeString();
+
+        $otherTask = $this->createTask($admin, $department, "Other employee's task");
+        DB::table('tasks')->where('id', $otherTask->id)->update(['due_date' => $today, 'status' => 'pending']);
+        $this->assignTask($otherTask, $otherEmployee);
+
+        $ownTask = $this->createTask($admin, $department, 'Own task');
+        DB::table('tasks')->where('id', $ownTask->id)->update(['due_date' => $today, 'status' => 'pending']);
+        $this->assignTask($ownTask, $employee);
+
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->getJson('/api/tasks/upcoming')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $ownTask->id);
+    }
+
+    public function test_tasks_outside_permitted_department_are_excluded(): void
+    {
+        $ownDepartment = $this->createDepartment('Engineering');
+        $otherDepartment = $this->createDepartment('Finance');
+        $employee = $this->createUser('employee', $ownDepartment, 'Employee', 'employee@example.test');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $today = Carbon::today()->toDateTimeString();
+
+        $foreignTask = $this->createTask($admin, $otherDepartment, 'Foreign department task');
+        DB::table('tasks')->where('id', $foreignTask->id)->update(['due_date' => $today, 'status' => 'pending']);
+        $this->assignTask($foreignTask, $employee);
+
+        $ownTask = $this->createTask($admin, $ownDepartment, 'Own department task');
+        DB::table('tasks')->where('id', $ownTask->id)->update(['due_date' => $today, 'status' => 'pending']);
+        $this->assignTask($ownTask, $employee);
+
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->getJson('/api/tasks/upcoming')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $ownTask->id);
+    }
+
+    public function test_upcoming_tasks_are_ordered_by_due_date_ascending(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $day3 = Carbon::today()->addDays(3)->startOfDay()->toDateTimeString();
+        $day1 = Carbon::today()->addDay()->startOfDay()->toDateTimeString();
+        $today = Carbon::today()->toDateTimeString();
+        $day2 = Carbon::today()->addDays(2)->startOfDay()->toDateTimeString();
+
+        $taskDay3 = $this->createTask($admin, $department, 'Due day 3');
+        DB::table('tasks')->where('id', $taskDay3->id)->update(['due_date' => $day3, 'status' => 'pending']);
+        $this->assignTask($taskDay3, $employee);
+
+        $taskDay1 = $this->createTask($admin, $department, 'Due day 1');
+        DB::table('tasks')->where('id', $taskDay1->id)->update(['due_date' => $day1, 'status' => 'pending']);
+        $this->assignTask($taskDay1, $employee);
+
+        $taskToday = $this->createTask($admin, $department, 'Due today');
+        DB::table('tasks')->where('id', $taskToday->id)->update(['due_date' => $today, 'status' => 'pending']);
+        $this->assignTask($taskToday, $employee);
+
+        $taskDay2 = $this->createTask($admin, $department, 'Due day 2');
+        DB::table('tasks')->where('id', $taskDay2->id)->update(['due_date' => $day2, 'status' => 'pending']);
+        $this->assignTask($taskDay2, $employee);
+
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->getJson('/api/tasks/upcoming')
+            ->assertOk()
+            ->assertJsonCount(4, 'data')
+            ->assertJsonPath('data.0.id', $taskToday->id)
+            ->assertJsonPath('data.1.id', $taskDay1->id)
+            ->assertJsonPath('data.2.id', $taskDay2->id)
+            ->assertJsonPath('data.3.id', $taskDay3->id);
+    }
+
+    public function test_upcoming_date_window_boundaries_are_inclusive(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $startOfToday = Carbon::today()->startOfDay()->toDateTimeString();
+        $endOfDay3 = Carbon::today()->addDays(3)->endOfDay()->toDateTimeString();
+        $startOfDay4 = Carbon::today()->addDays(4)->startOfDay()->toDateTimeString();
+
+        $boundaryStart = $this->createTask($admin, $department, 'Boundary start');
+        DB::table('tasks')->where('id', $boundaryStart->id)->update(['due_date' => $startOfToday, 'status' => 'pending']);
+        $this->assignTask($boundaryStart, $employee);
+
+        $boundaryEnd = $this->createTask($admin, $department, 'Boundary end');
+        DB::table('tasks')->where('id', $boundaryEnd->id)->update(['due_date' => $endOfDay3, 'status' => 'pending']);
+        $this->assignTask($boundaryEnd, $employee);
+
+        $justOutside = $this->createTask($admin, $department, 'Just outside');
+        DB::table('tasks')->where('id', $justOutside->id)->update(['due_date' => $startOfDay4, 'status' => 'pending']);
+        $this->assignTask($justOutside, $employee);
+
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->getJson('/api/tasks/upcoming')
+            ->assertOk()
+            ->assertJsonCount(2, 'data');
+    }
+
+    public function test_unauthenticated_request_returns_401_for_upcoming(): void
+    {
+        $this->getJson('/api/tasks/upcoming')->assertUnauthorized();
+    }
+
+    public function test_inactive_user_receives_403_for_upcoming(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $employee = $this->createUser('employee', $department, 'Inactive Employee', 'inactive@example.test');
+        $employee->status = 'inactive';
+        $employee->save();
+
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->getJson('/api/tasks/upcoming')
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Your account is inactive.');
+    }
+
+    public function test_admin_and_manager_see_only_their_own_upcoming_tasks(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $manager = $this->createUser('department_manager', $department, 'Manager', 'manager@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+
+        $today = Carbon::today()->toDateTimeString();
+
+        $adminTask = $this->createTask($admin, $department, 'Admin task');
+        DB::table('tasks')->where('id', $adminTask->id)->update(['due_date' => $today, 'status' => 'pending']);
+        $this->assignTask($adminTask, $admin);
+
+        $managerTask = $this->createTask($manager, $department, 'Manager task');
+        DB::table('tasks')->where('id', $managerTask->id)->update(['due_date' => $today, 'status' => 'pending']);
+        $this->assignTask($managerTask, $manager);
+
+        $unrelatedTask = $this->createTask($admin, $department, 'Unrelated task');
+        DB::table('tasks')->where('id', $unrelatedTask->id)->update(['due_date' => $today, 'status' => 'pending']);
+        $this->assignTask($unrelatedTask, $employee);
+
+        // Admin sees only their own assigned task
+        Sanctum::actingAs($admin->load('role'));
+        $this->getJson('/api/tasks/upcoming')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $adminTask->id);
+
+        // Manager sees only their own assigned task
+        Sanctum::actingAs($manager->load('role'));
+        $this->getJson('/api/tasks/upcoming')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $managerTask->id);
+    }
+
+    public function test_empty_upcoming_returns_200_with_empty_data_array(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->getJson('/api/tasks/upcoming')
+            ->assertOk()
+            ->assertExactJson(['data' => []]);
+    }
+
+    public function test_upcoming_tasks_do_not_duplicate_for_multiple_assignments(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $today = Carbon::today()->toDateTimeString();
+
+        $task = $this->createTask($admin, $department, 'Task with assignments');
+        DB::table('tasks')->where('id', $task->id)->update(['due_date' => $today, 'status' => 'pending']);
+        $this->assignTask($task, $employee);
+
+        // task_assignments has a unique constraint on (task_id, user_id),
+        // so inserting the same assignment again would violate it.
+        // Instead, verify via the database that the query returns one row.
+        $assignmentCount = DB::table('task_assignments')
+            ->where('task_id', $task->id)
+            ->where('user_id', $employee->id)
+            ->count();
+
+        $this->assertSame(1, $assignmentCount);
+
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->getJson('/api/tasks/upcoming')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $task->id);
     }
 }

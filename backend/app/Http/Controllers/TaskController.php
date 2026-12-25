@@ -145,6 +145,28 @@ class TaskController extends Controller
         return TaskResource::collection($query->orderBy('id')->get());
     }
 
+    public function upcoming(Request $request): AnonymousResourceCollection
+    {
+        $user = $request->user();
+
+        $startOfToday = now()->startOfDay();
+        $endOfDayThree = now()->addDays(3)->endOfDay();
+
+        $query = $this->taskAccess
+            ->scopeViewableTasks(Task::query(), $user)
+            // Scope to tasks assigned to the authenticated user. whereHas uses an
+            // EXISTS subquery, so it cannot multiply rows even when a task has
+            // multiple assignments for the same user.
+            ->whereHas('taskAssignments', fn ($assignments) => $assignments->where('user_id', $user->id))
+            ->whereIn('status', ['pending', 'in_progress', 'on_hold'])
+            ->whereBetween('due_date', [$startOfToday, $endOfDayThree])
+            ->with(['creator:id,name', 'department:id,name', 'assignments.user:id,name,email'])
+            ->orderBy('due_date', 'asc')
+            ->distinct();
+
+        return TaskResource::collection($query->get());
+    }
+
     public function store(StoreTaskRequest $request): TaskResource
     {
         $task = DB::transaction(function () use ($request): Task {
