@@ -90,7 +90,10 @@ class TaskController extends Controller
     public function index(Request $request): AnonymousResourceCollection
     {
         $user = $request->user();
-        $filterRules = [];
+        $filterRules = [
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'page' => ['sometimes', 'integer', 'min:1'],
+        ];
 
         if ($request->filled('status')) {
             $filterRules['status'] = [
@@ -116,6 +119,14 @@ class TaskController extends Controller
                 : ['prohibited'];
         }
 
+        if ($request->filled('assigned_to')) {
+            $filterRules['assigned_to'] = ['required', 'integer', 'exists:users,id'];
+        }
+
+        if ($request->filled('overdue')) {
+            $filterRules['overdue'] = ['required', 'boolean'];
+        }
+
         $filters = $request->validate($filterRules);
         $query = $this->taskAccess
             ->scopeViewableTasks(Task::query(), $user)
@@ -133,6 +144,27 @@ class TaskController extends Controller
             $query->where('department_id', $filters['department_id']);
         }
 
+        if (array_key_exists('assigned_to', $filters)) {
+            $query->whereHas('taskAssignments', fn ($assignments) => $assignments->where('user_id', $filters['assigned_to']));
+        }
+
+        if (array_key_exists('overdue', $filters)) {
+            $today = now()->startOfDay();
+            $nonOverdueStatuses = ['completed', 'cancelled'];
+
+            if ($filters['overdue'] === true) {
+                // Overdue: due_date before today AND status not completed/cancelled
+                $query->where('due_date', '<', $today)
+                    ->whereNotIn('status', $nonOverdueStatuses);
+            } else {
+                // Not overdue: due_date >= today OR status is completed/cancelled
+                $query->where(function ($q) use ($today, $nonOverdueStatuses) {
+                    $q->where('due_date', '>=', $today)
+                        ->orWhereIn('status', $nonOverdueStatuses);
+                });
+            }
+        }
+
         if (array_key_exists('search', $filters)) {
             $search = $filters['search'];
             $query->where(function ($tasks) use ($search): void {
@@ -142,7 +174,17 @@ class TaskController extends Controller
             });
         }
 
-        return TaskResource::collection($query->orderBy('id')->get());
+        $perPage = $filters['per_page'] ?? 15;
+        $appends = [];
+        foreach (['status', 'priority', 'department_id', 'search', 'assigned_to', 'overdue'] as $field) {
+            if (array_key_exists($field, $filters) && $filters[$field] !== null && $filters[$field] !== '') {
+                $appends[$field] = $filters[$field];
+            }
+        }
+
+        return TaskResource::collection(
+            $query->orderBy('id')->paginate($perPage)->appends($appends),
+        );
     }
 
     public function upcoming(Request $request): AnonymousResourceCollection

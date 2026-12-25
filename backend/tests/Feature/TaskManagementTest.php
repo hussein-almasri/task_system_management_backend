@@ -2116,4 +2116,192 @@ class TaskManagementTest extends TestCase
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.id', $task->id);
     }
+
+    public function test_task_list_returns_paginated_metadata(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        for ($i = 1; $i <= 5; $i++) {
+            $this->createTask($admin, $department, 'Pagination task '.$i);
+        }
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?per_page=3&page=1')
+            ->assertOk();
+
+        $response->assertJsonStructure([
+            'data',
+            'meta' => ['current_page', 'last_page', 'per_page', 'total'],
+            'links' => ['first', 'last', 'prev', 'next'],
+        ]);
+
+        $response->assertJsonPath('meta.current_page', 1);
+        $response->assertJsonPath('meta.per_page', 3);
+        $response->assertJsonPath('meta.total', 5);
+        $response->assertJsonPath('meta.last_page', 2);
+        $response->assertJsonCount(3, 'data');
+    }
+
+    public function test_task_list_second_page_returns_different_records(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        for ($i = 1; $i <= 5; $i++) {
+            $this->createTask($admin, $department, 'Pagination task '.$i);
+        }
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $firstPage = $this->getJson('/api/tasks?per_page=3&page=1')
+            ->assertOk()
+            ->json('data');
+
+        $secondPage = $this->getJson('/api/tasks?per_page=3&page=2')
+            ->assertOk()
+            ->json('data');
+
+        $firstPageIds = collect($firstPage)->pluck('id')->all();
+        $secondPageIds = collect($secondPage)->pluck('id')->all();
+
+        $this->assertNotEquals($firstPageIds, $secondPageIds);
+        $this->assertCount(2, $secondPage);
+    }
+
+    public function test_task_list_default_per_page_is_fifteen(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        for ($i = 1; $i <= 20; $i++) {
+            $this->createTask($admin, $department, 'Default page task '.$i);
+        }
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks')->assertOk();
+
+        $response->assertJsonPath('meta.per_page', 15);
+        $response->assertJsonCount(15, 'data');
+        $response->assertJsonPath('meta.total', 20);
+        $response->assertJsonPath('meta.last_page', 2);
+    }
+
+    public function test_task_list_per_page_max_is_enforced(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        for ($i = 1; $i <= 10; $i++) {
+            $this->createTask($admin, $department, 'Max page task '.$i);
+        }
+
+        Sanctum::actingAs($admin->load('role'));
+
+        // per_page > 100 should be rejected with 422
+        $this->getJson('/api/tasks?per_page=200')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('per_page');
+    }
+
+    public function test_task_list_invalid_per_page_is_rejected(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->getJson('/api/tasks?per_page=0')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('per_page');
+
+        $this->getJson('/api/tasks?page=0')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('page');
+    }
+
+    public function test_task_list_search_with_pagination(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $this->createTask($admin, $department, 'Unique searchable task');
+        $this->createTask($admin, $department, 'Another task');
+        $this->createTask($admin, $department, 'Third task');
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?search=Unique&per_page=5')
+            ->assertOk();
+
+        $response->assertJsonCount(1, 'data');
+        $response->assertJsonPath('data.0.title', 'Unique searchable task');
+        $response->assertJsonPath('meta.total', 1);
+    }
+
+    public function test_task_list_status_filter_with_pagination(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $pendingTask = $this->createTask($admin, $department, 'Pending task');
+        $pendingTask->status = 'pending';
+        $pendingTask->save();
+
+        $completedTask = $this->createTask($admin, $department, 'Completed task');
+        $completedTask->status = 'completed';
+        $completedTask->save();
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?status=pending&per_page=5')
+            ->assertOk();
+
+        $response->assertJsonCount(1, 'data');
+        $response->assertJsonPath('data.0.title', 'Pending task');
+        $response->assertJsonPath('meta.total', 1);
+    }
+
+    public function test_task_list_employee_only_sees_assigned_tasks_with_pagination(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $assignedTask = $this->createTask($admin, $department, 'Assigned task');
+        $this->assignTask($assignedTask, $employee);
+
+        $unassignedTask = $this->createTask($admin, $department, 'Unassigned task');
+
+        Sanctum::actingAs($employee->load('role'));
+
+        $response = $this->getJson('/api/tasks?per_page=5')
+            ->assertOk();
+
+        $response->assertJsonCount(1, 'data');
+        $response->assertJsonPath('data.0.title', 'Assigned task');
+        $response->assertJsonPath('meta.total', 1);
+    }
+
+    public function test_task_list_department_manager_only_sees_own_department_with_pagination(): void
+    {
+        $ownDepartment = $this->createDepartment('Engineering');
+        $otherDepartment = $this->createDepartment('Finance');
+        $manager = $this->createUser('department_manager', $ownDepartment, 'Manager', 'manager@example.test');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $ownTask = $this->createTask($admin, $ownDepartment, 'Own dept task');
+        $otherTask = $this->createTask($admin, $otherDepartment, 'Other dept task');
+
+        Sanctum::actingAs($manager->load('role'));
+
+        $response = $this->getJson('/api/tasks?per_page=5')
+            ->assertOk();
+
+        $response->assertJsonCount(1, 'data');
+        $response->assertJsonPath('data.0.title', 'Own dept task');
+        $response->assertJsonPath('meta.total', 1);
+    }
 }
