@@ -119,6 +119,14 @@ class TaskObserver
      */
     public function deleted(Task $task): void
     {
+        // Force deletion permanently removes the task row, so a history row
+        // referencing it would violate the task_history.task_id foreign key.
+        // The archive service snapshots history before purging it, therefore
+        // no operational history entry can (or should) be written here.
+        if ($task->isForceDeleting()) {
+            return;
+        }
+
         $this->logActivity(
             task: $task,
             userId: Auth::id() ?? $task->created_by,

@@ -124,11 +124,21 @@ class TaskArchiveServiceTest extends TestCase
         $this->assertNotNull($archive->archived_at);
 
         $archivedHistory = $archive->history()->orderBy('sequence')->get();
+        $archivedSourceIds = $archivedHistory->pluck('source_history_id')->all();
+        $manualSourceIds = [$historyEarlier->id, $historySameTime->id, $historyLater->id];
+
+        // TaskObserver also records the `created` and `deleted` events, so the
+        // snapshot holds five rows. The manually created rows must still be
+        // archived in their chronological relative order.
+        $this->assertCount(5, $archivedHistory);
         $this->assertSame(
-            [$historyEarlier->id, $historySameTime->id, $historyLater->id],
-            $archivedHistory->pluck('source_history_id')->all(),
+            $manualSourceIds,
+            array_values(array_intersect($archivedSourceIds, $manualSourceIds)),
         );
-        $this->assertSame([1, 2, 3], $archivedHistory->pluck('sequence')->all());
+        $this->assertSame(
+            range(1, count($archivedSourceIds)),
+            $archivedHistory->pluck('sequence')->all(),
+        );
         $this->assertSame('earlier', $archivedHistory[0]->new_value);
         $this->assertSame($creator->id, $archivedHistory[0]->source_user_id);
         $this->assertSame($creator->name, $archivedHistory[0]->actor_name);
@@ -174,7 +184,8 @@ class TaskArchiveServiceTest extends TestCase
             ->findOrFail($archive->id);
         $this->assertSame($creator->id, $unlinkedArchive->source_created_by);
         $this->assertSame('Engineering', $unlinkedArchive->department_name);
-        $this->assertCount(3, $unlinkedArchive->history);
+        // Three manually created rows plus the observer's `created`/`deleted` rows.
+        $this->assertCount(5, $unlinkedArchive->history);
         $this->assertCount(1, $unlinkedArchive->assignments);
         $this->assertCount(2, $unlinkedArchive->comments);
         $this->assertCount(1, $unlinkedArchive->attachments);
@@ -235,7 +246,9 @@ class TaskArchiveServiceTest extends TestCase
         $this->assertNull($archive->archiver_email);
         $this->assertNull($archive->archiver_role);
 
-        $archivedHistory = $archive->history()->sole();
+        $archivedHistory = $archive->history()
+            ->where('source_history_id', $history->id)
+            ->sole();
         $this->assertSame($history->id, $archivedHistory->source_history_id);
         $this->assertSame($actor->id, $archivedHistory->source_user_id);
         $this->assertNull($archivedHistory->actor_name);

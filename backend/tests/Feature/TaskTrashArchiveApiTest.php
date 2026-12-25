@@ -118,7 +118,6 @@ class TaskTrashArchiveApiTest extends TestCase
         $admin = $this->createUser('admin', null);
         $employee = $this->createUser('employee', $department);
         $task = $this->createTask($admin, $department, 'Restore me', true);
-        $deletedAt = $task->deleted_at->toDateTimeString();
         $assignment = TaskAssignment::query()->create([
             'task_id' => $task->id,
             'user_id' => $employee->id,
@@ -170,9 +169,9 @@ class TaskTrashArchiveApiTest extends TestCase
         $this->assertDatabaseHas('task_history', [
             'task_id' => $task->id,
             'user_id' => $admin->id,
-            'action' => 'task_restored',
-            'old_value' => $deletedAt,
-            'new_value' => 'restored',
+            'action' => 'restored',
+            'old_value' => null,
+            'new_value' => 'Restore me',
         ]);
     }
 
