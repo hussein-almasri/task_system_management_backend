@@ -141,6 +141,7 @@ return [
          */
         Illuminate\Auth\AuthServiceProvider::class,
         Illuminate\Broadcasting\BroadcastServiceProvider::class,
+        Illuminate\Bus\BusServiceProvider::class,
         Illuminate\Cache\CacheServiceProvider::class,
         Illuminate\Foundation\Providers\ConsoleSupportServiceProvider::class,
         Illuminate\Cookie\CookieServiceProvider::class,
@@ -164,6 +165,7 @@ return [
         /*
          * Package Service Providers...
          */
+        Illuminate\Auth\Passwords\PasswordResetServiceProvider::class,
 
         /*
          * Application Service Providers...

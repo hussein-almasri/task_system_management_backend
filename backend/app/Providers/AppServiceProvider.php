@@ -29,6 +29,14 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(120)->by($request->user()->id ?? $request->ip());
         });
 
+        RateLimiter::for('password.email', function (Request $request) {
+            return Limit::perMinute(3)->by($request->ip());
+        });
+
+        RateLimiter::for('password.reset', function (Request $request) {
+            return Limit::perMinute(5)->by($request->ip());
+        });
+
         $this->scheduleSanctumPruning();
     }
 

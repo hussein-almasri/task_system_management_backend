@@ -19,6 +19,10 @@ use Illuminate\Support\Facades\Route;
 // Login - does not require authentication
 Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:5,1');
 
+// Password reset - does not require authentication
+Route::post('/password/email', [AuthController::class, 'sendResetLinkEmail'])->middleware('throttle:password.email');
+Route::post('/password/reset', [AuthController::class, 'reset'])->middleware('throttle:password.reset');
+
 Route::middleware(['auth:sanctum', 'active', 'throttle:auth.api'])->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
 
