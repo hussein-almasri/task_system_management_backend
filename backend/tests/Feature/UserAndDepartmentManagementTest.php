@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Department;
 use App\Models\Role;
+use App\Models\Task;
 use App\Models\User;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -81,6 +82,18 @@ class UserAndDepartmentManagementTest extends TestCase
             $table->softDeletes();
             $table->foreign('created_by')->references('id')->on('users')->restrictOnDelete()->restrictOnUpdate();
             $table->foreign('department_id')->references('id')->on('department')->restrictOnDelete()->restrictOnUpdate();
+        });
+
+        $schema->create('task_history', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->unsignedInteger('task_id');
+            $table->unsignedInteger('user_id')->nullable();
+            $table->string('action');
+            $table->text('old_value')->nullable();
+            $table->text('new_value')->nullable();
+            $table->timestamp('created_at')->nullable();
+            $table->foreign('task_id')->references('id')->on('tasks')->restrictOnDelete()->restrictOnUpdate();
+            $table->foreign('user_id')->references('id')->on('users')->restrictOnDelete()->restrictOnUpdate();
         });
 
         Route::middleware(['auth:sanctum', 'role:admin'])
@@ -556,6 +569,116 @@ class UserAndDepartmentManagementTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.name', 'Business Operations')
             ->assertJsonPath('data.description', null);
+    }
+
+    public function test_admin_cannot_delete_department_with_tasks(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+
+        $task = $this->createTask($admin, $department, 'Task in department');
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->deleteJson('/api/departments/'.$department->id)
+            ->assertStatus(409)
+            ->assertJsonPath('message', 'This department cannot be deleted because it contains associated records.')
+            ->assertJsonPath('errors.1', 'Cannot delete: 1 task(s) are assigned to this department.');
+
+        // Department and all tasks are preserved
+        $this->assertDatabaseHas('department', ['id' => $department->id]);
+        $this->assertDatabaseHas('tasks', ['id' => $task->id]);
+        $this->assertSame(1, Department::query()->count());
+        $this->assertSame(1, Task::query()->count());
+    }
+
+    public function test_admin_cannot_delete_department_with_employees(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->deleteJson('/api/departments/'.$department->id)
+            ->assertStatus(409)
+            ->assertJsonPath('message', 'This department cannot be deleted because it contains associated records.')
+            ->assertJsonPath('errors.0', 'Cannot delete: 1 employee(s) are assigned to this department.');
+
+        // Department and all employees are preserved
+        $this->assertDatabaseHas('department', ['id' => $department->id]);
+        $this->assertDatabaseHas('users', ['id' => $employee->id]);
+    }
+
+    public function test_admin_cannot_delete_department_with_tasks_and_employees(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+
+        $task = $this->createTask($admin, $department, 'Task in department');
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->deleteJson('/api/departments/'.$department->id)
+            ->assertStatus(409)
+            ->assertJsonPath('message', 'This department cannot be deleted because it contains associated records.')
+            ->assertJsonPath('errors.0', 'Cannot delete: 1 employee(s) are assigned to this department.')
+            ->assertJsonPath('errors.1', 'Cannot delete: 1 task(s) are assigned to this department.');
+
+        // All records preserved
+        $this->assertDatabaseHas('department', ['id' => $department->id]);
+        $this->assertDatabaseHas('users', ['id' => $employee->id]);
+        $this->assertDatabaseHas('tasks', ['id' => $task->id]);
+    }
+
+    public function test_admin_can_delete_empty_department(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->deleteJson('/api/departments/'.$department->id)
+            ->assertOk()
+            ->assertJsonPath('message', 'Department deleted successfully.');
+
+        $this->assertDatabaseMissing('department', ['id' => $department->id]);
+        $this->assertSame(0, Department::query()->count());
+    }
+
+    public function test_department_manager_cannot_delete_department(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $manager = $this->createUser('department_manager', $department, 'Manager', 'manager@example.test');
+        Sanctum::actingAs($manager->load('role'));
+
+        $this->deleteJson('/api/departments/'.$department->id)->assertForbidden();
+    }
+
+    public function test_employee_cannot_delete_department(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+        Sanctum::actingAs($employee->load('role'));
+
+        $this->deleteJson('/api/departments/'.$department->id)->assertForbidden();
+    }
+
+    public function test_unauthenticated_cannot_delete_department(): void
+    {
+        $department = $this->createDepartment('Engineering');
+
+        $this->deleteJson('/api/departments/'.$department->id)->assertUnauthorized();
+    }
+
+    private function createTask(User $creator, Department $department, string $title): Task
+    {
+        return Task::query()->create([
+            'title' => $title,
+            'description' => 'Task description.',
+            'status' => 'pending',
+            'priority' => 'medium',
+            'created_by' => $creator->id,
+            'department_id' => $department->id,
+        ]);
     }
 
     public function test_admin_can_list_roles(): void
