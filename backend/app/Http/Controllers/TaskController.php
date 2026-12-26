@@ -127,6 +127,14 @@ class TaskController extends Controller
             $filterRules['overdue'] = ['required', 'string', Rule::in(['true', 'false', '1', '0', 1, 0, true, false])];
         }
 
+        if ($request->filled('sort_by')) {
+            $filterRules['sort_by'] = ['string', Rule::in(['created_at', 'due_date', 'priority', 'status', 'title'])];
+        }
+
+        if ($request->filled('sort_direction')) {
+            $filterRules['sort_direction'] = ['string', Rule::in(['asc', 'desc'])];
+        }
+
         $filters = $request->validate($filterRules);
         $query = $this->taskAccess
             ->scopeViewableTasks(Task::query(), $user)
@@ -179,15 +187,22 @@ class TaskController extends Controller
         }
 
         $perPage = $filters['per_page'] ?? 15;
+        $sortBy = $filters['sort_by'] ?? 'created_at';
+        $sortDirection = $filters['sort_direction'] ?? 'desc';
+
+        // Apply sorting before pagination. The allowlist in validation prevents
+        // arbitrary column injection.
+        $query->orderBy($sortBy, $sortDirection);
+
         $appends = [];
-        foreach (['status', 'priority', 'department_id', 'search', 'assigned_to', 'overdue'] as $field) {
+        foreach (['status', 'priority', 'department_id', 'search', 'assigned_to', 'overdue', 'sort_by', 'sort_direction'] as $field) {
             if (array_key_exists($field, $filters) && $filters[$field] !== null && $filters[$field] !== '') {
                 $appends[$field] = $filters[$field];
             }
         }
 
         return TaskResource::collection(
-            $query->orderBy('id')->paginate($perPage)->appends($appends),
+            $query->paginate($perPage)->appends($appends),
         );
     }
 

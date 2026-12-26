@@ -2630,4 +2630,240 @@ class TaskManagementTest extends TestCase
         $this->assertSame(2, $notOverdueCount);
         $this->assertSame($allCount, $overdueCount + $notOverdueCount);
     }
+
+    public function test_task_list_default_sorting_is_created_at_descending(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $task1 = $this->createTask($admin, $department, 'Older task');
+        $task1->created_at = Carbon::parse('2026-01-01 10:00:00');
+        $task1->save();
+
+        $task2 = $this->createTask($admin, $department, 'Newer task');
+        $task2->created_at = Carbon::parse('2026-06-15 10:00:00');
+        $task2->save();
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?per_page=10')
+            ->assertOk();
+
+        $response->assertJsonPath('data.0.title', 'Newer task');
+        $response->assertJsonPath('data.1.title', 'Older task');
+    }
+
+    public function test_task_list_sort_by_title_ascending(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $this->createTask($admin, $department, 'Zebra task');
+        $this->createTask($admin, $department, 'Alpha task');
+        $this->createTask($admin, $department, 'Mid task');
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?sort_by=title&sort_direction=asc&per_page=10')
+            ->assertOk();
+
+        $titles = collect($response->json('data'))->pluck('title')->all();
+        $this->assertSame(['Alpha task', 'Mid task', 'Zebra task'], $titles);
+    }
+
+    public function test_task_list_sort_by_title_descending(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $this->createTask($admin, $department, 'Alpha task');
+        $this->createTask($admin, $department, 'Zebra task');
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?sort_by=title&sort_direction=desc&per_page=10')
+            ->assertOk();
+
+        $titles = collect($response->json('data'))->pluck('title')->all();
+        $this->assertSame(['Zebra task', 'Alpha task'], $titles);
+    }
+
+    public function test_task_list_sort_by_status_ascending(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $taskA = $this->createTask($admin, $department, 'Task A');
+        $taskA->status = 'completed';
+        $taskA->save();
+
+        $taskB = $this->createTask($admin, $department, 'Task B');
+        $taskB->status = 'pending';
+        $taskB->save();
+
+        $taskC = $this->createTask($admin, $department, 'Task C');
+        $taskC->status = 'in_progress';
+        $taskC->save();
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?sort_by=status&sort_direction=asc&per_page=10')
+            ->assertOk();
+
+        $statuses = collect($response->json('data'))->pluck('status')->all();
+        $this->assertSame(['completed', 'in_progress', 'pending'], $statuses);
+    }
+
+    public function test_task_list_sort_by_priority_descending(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $taskLow = $this->createTask($admin, $department, 'Low priority task');
+        $taskLow->priority = 'low';
+        $taskLow->save();
+
+        $taskUrgent = $this->createTask($admin, $department, 'Urgent priority task');
+        $taskUrgent->priority = 'urgent';
+        $taskUrgent->save();
+
+        $taskMedium = $this->createTask($admin, $department, 'Medium priority task');
+        $taskMedium->priority = 'medium';
+        $taskMedium->save();
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?sort_by=priority&sort_direction=desc&per_page=10')
+            ->assertOk();
+
+        $priorities = collect($response->json('data'))->pluck('priority')->all();
+        $this->assertSame(['urgent', 'medium', 'low'], $priorities);
+    }
+
+    public function test_task_list_sort_by_due_date_with_nulls(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $taskNull = $this->createTask($admin, $department, 'Null due date');
+        $taskNull->due_date = null;
+        $taskNull->save();
+
+        $taskFuture = $this->createTask($admin, $department, 'Future due');
+        $taskFuture->due_date = Carbon::parse('2026-07-01 10:00:00');
+        $taskFuture->save();
+
+        $taskPast = $this->createTask($admin, $department, 'Past due');
+        $taskPast->due_date = Carbon::parse('2026-01-01 10:00:00');
+        $taskPast->save();
+
+        Sanctum::actingAs($admin->load('role'));
+
+        // Ascending: SQLite sorts NULLs first, then past, then future.
+        $response = $this->getJson('/api/tasks?sort_by=due_date&sort_direction=asc&per_page=10')
+            ->assertOk();
+
+        $titles = collect($response->json('data'))->pluck('title')->all();
+        $this->assertSame(['Null due date', 'Past due', 'Future due'], $titles);
+    }
+
+    public function test_task_list_invalid_sort_by_returns_422(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->getJson('/api/tasks?sort_by=nonexistent_column')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('sort_by');
+    }
+
+    public function test_task_list_invalid_sort_direction_returns_422(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $this->getJson('/api/tasks?sort_direction=sideways')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('sort_direction');
+    }
+
+    public function test_task_list_sort_with_search_and_filters(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        $this->createTask($admin, $department, 'Alpha task');
+        $this->createTask($admin, $department, 'Beta task');
+        $this->createTask($admin, $department, 'Other task');
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $response = $this->getJson('/api/tasks?search=task&sort_by=title&sort_direction=asc&per_page=10')
+            ->assertOk();
+
+        $titles = collect($response->json('data'))->pluck('title')->all();
+        $this->assertSame(['Alpha task', 'Beta task', 'Other task'], $titles);
+    }
+
+    public function test_task_list_sort_across_paginated_results(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+
+        for ($i = 1; $i <= 5; $i++) {
+            $task = $this->createTask($admin, $department, 'Task ' . str_pad((string) $i, 2, '0', STR_PAD_LEFT));
+            $task->created_at = Carbon::parse('2026-06-0'.$i.' 10:00:00');
+            $task->save();
+        }
+
+        Sanctum::actingAs($admin->load('role'));
+
+        $firstPage = $this->getJson('/api/tasks?sort_by=created_at&sort_direction=asc&per_page=2')
+            ->assertOk()
+            ->json('data');
+
+        $secondPage = $this->getJson('/api/tasks?sort_by=created_at&sort_direction=asc&per_page=2&page=2')
+            ->assertOk()
+            ->json('data');
+
+        $thirdPage = $this->getJson('/api/tasks?sort_by=created_at&sort_direction=asc&per_page=2&page=3')
+            ->assertOk()
+            ->json('data');
+
+        $firstTitles = collect($firstPage)->pluck('title')->all();
+        $secondTitles = collect($secondPage)->pluck('title')->all();
+        $thirdTitles = collect($thirdPage)->pluck('title')->all();
+
+        $this->assertSame(['Task 01', 'Task 02'], $firstTitles);
+        $this->assertSame(['Task 03', 'Task 04'], $secondTitles);
+        $this->assertSame(['Task 05'], $thirdTitles);
+    }
+
+    public function test_task_list_sort_employee_only_sees_assigned_tasks(): void
+    {
+        $department = $this->createDepartment('Engineering');
+        $admin = $this->createUser('admin', null, 'Admin', 'admin@example.test');
+        $employee = $this->createUser('employee', $department, 'Employee', 'employee@example.test');
+
+        $assignedTask = $this->createTask($admin, $department, 'Assigned task');
+        $assignedTask->created_at = Carbon::parse('2026-06-15 10:00:00');
+        $assignedTask->save();
+        $this->assignTask($assignedTask, $employee);
+
+        $otherTask = $this->createTask($admin, $department, 'Other task');
+        $otherTask->created_at = Carbon::parse('2026-06-16 10:00:00');
+        $otherTask->save();
+
+        Sanctum::actingAs($employee->load('role'));
+
+        $response = $this->getJson('/api/tasks?sort_by=created_at&sort_direction=desc&per_page=10')
+            ->assertOk();
+
+        $response->assertJsonCount(1, 'data');
+        $response->assertJsonPath('data.0.title', 'Assigned task');
+    }
 }
