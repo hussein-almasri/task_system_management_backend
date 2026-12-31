@@ -571,6 +571,58 @@ class UserAndDepartmentManagementTest extends TestCase
             ->assertJsonPath('data.description', null);
     }
 
+    public function test_department_counts_report_real_employee_and_task_totals(): void
+    {
+        $engineering = $this->createDepartment('Engineering');
+        $operations = $this->createDepartment('Operations');
+
+        // Two employees belong to Engineering; its department manager and an
+        // unassigned employee must not be counted as employees.
+        $employeeOne = $this->createUser('employee', $engineering, 'Employee One', 'one@example.test');
+        $this->createUser('employee', $engineering, 'Employee Two', 'two@example.test');
+        $this->createUser('department_manager', $engineering, 'Manager', 'manager@example.test');
+        $this->createUser('employee', null, 'Unassigned Employee', 'unassigned@example.test');
+
+        $this->createTask($employeeOne, $engineering, 'First task');
+        $this->createTask($employeeOne, $engineering, 'Second task');
+        $trashedTask = $this->createTask($employeeOne, $engineering, 'Trashed task');
+        $trashedTask->delete(); // soft-deleted tasks are excluded everywhere
+
+        $this->actingAsRole('admin');
+
+        // Index: both departments report the database totals in one query set.
+        $this->getJson('/api/departments')
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.id', $engineering->id)
+            ->assertJsonPath('data.0.employees_count', 2)
+            ->assertJsonPath('data.0.tasks_count', 2)
+            ->assertJsonPath('data.1.id', $operations->id)
+            ->assertJsonPath('data.1.employees_count', 0)
+            ->assertJsonPath('data.1.tasks_count', 0);
+
+        // Detail endpoint reports the same counts.
+        $this->getJson('/api/departments/'.$engineering->id)
+            ->assertOk()
+            ->assertJsonPath('data.employees_count', 2)
+            ->assertJsonPath('data.tasks_count', 2);
+
+        // Creating a department reports empty counts immediately.
+        $this->postJson('/api/departments', ['name' => 'Quality Assurance'])
+            ->assertCreated()
+            ->assertJsonPath('data.employees_count', 0)
+            ->assertJsonPath('data.tasks_count', 0);
+
+        // Counts stay in sync after a user is moved to the department.
+        $movedEmployee = $this->createUser('employee', null, 'Moved Employee', 'moved@example.test');
+        $movedEmployee->department_id = $engineering->id;
+        $movedEmployee->save();
+
+        $this->getJson('/api/departments/'.$engineering->id)
+            ->assertOk()
+            ->assertJsonPath('data.employees_count', 3);
+    }
+
     public function test_admin_cannot_delete_department_with_tasks(): void
     {
         $department = $this->createDepartment('Engineering');

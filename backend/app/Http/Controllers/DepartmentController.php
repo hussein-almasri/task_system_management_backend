@@ -15,7 +15,7 @@ class DepartmentController extends Controller
     {
         return DepartmentResource::collection(
             Department::query()
-                ->withCount(['users', 'tasks'])
+                ->withCount($this->departmentCounts())
                 ->orderBy('id')
                 ->get(),
         );
@@ -25,12 +25,12 @@ class DepartmentController extends Controller
     {
         $department = Department::create($request->validated());
 
-        return new DepartmentResource($department->loadCount(['users', 'tasks']));
+        return new DepartmentResource($department->loadCount($this->departmentCounts()));
     }
 
     public function show(Department $department): DepartmentResource
     {
-        return new DepartmentResource($department->loadCount(['users', 'tasks']));
+        return new DepartmentResource($department->loadCount($this->departmentCounts()));
     }
 
     public function update(UpdateDepartmentRequest $request, Department $department): DepartmentResource
@@ -38,7 +38,7 @@ class DepartmentController extends Controller
         $department->fill($request->validated());
         $department->save();
 
-        return new DepartmentResource($department->loadCount(['users', 'tasks']));
+        return new DepartmentResource($department->loadCount($this->departmentCounts()));
     }
 
     public function destroy(Department $department): JsonResponse
@@ -66,5 +66,28 @@ class DepartmentController extends Controller
         return response()->json([
             'message' => 'Department deleted successfully.',
         ]);
+    }
+
+    /**
+     * Aggregate counts serialized by DepartmentResource.
+     *
+     * `employees_count` only counts users whose role is `employee`, matching
+     * the rest of the system (department managers and admins assigned to the
+     * department are excluded), while `tasks_count` automatically excludes
+     * soft-deleted tasks through the Task model's global scope. Both are
+     * computed as subqueries, so listing departments stays a fixed number of
+     * queries instead of an N+1.
+     *
+     * @return array<int, string|\Closure>
+     */
+    private function departmentCounts(): array
+    {
+        return [
+            'users as employees_count' => fn ($query) => $query->whereHas(
+                'role',
+                fn ($roleQuery) => $roleQuery->where('name', 'employee'),
+            ),
+            'tasks as tasks_count',
+        ];
     }
 }
